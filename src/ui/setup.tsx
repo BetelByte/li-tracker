@@ -5,6 +5,7 @@ import { DEFAULT_SETTINGS, type BackendMessage, type FrontendMessage, type Setti
 import { Drawer, type Model } from './drawer'
 import { WeatherWidget } from './weather'
 import { mountMessages } from './messages'
+import { mountLauncher } from './launcher'
 import type { GalleryImage } from './images'
 import { mark, readLocal, writeLocal } from './primitives'
 
@@ -27,13 +28,14 @@ export function setup(ctx: SpindleFrontendContext) {
     try { ctx.sendToBackend(msg); return true } catch { model.error = 'Could not contact the tracker backend.'; queueRender(); return false }
   }
   const messages = mountMessages(ctx, () => ({chatId: model.chatId, settings:model.settings, staged:model.state?.cyoa.staged ?? [],canSend:!!model.hasUser && model.permissions.generation !== false && !!ctx.composer && (ctx.host?.capabilities['composer-v1'] ?? 0) >= 1}), send)
+  const launcher = mountLauncher(ctx, tab, queueRender)
   function queueRender() {
     if (queued || disposed) return
     queued = true
     queueMicrotask(() => {
       queued = false
       if (disposed) return
-      render(<Drawer ctx={ctx} model={model} save={save} send={send} action={action} setPrompt={p => {model.prompt=p;queueRender()}} runImage={runImage} />,tab.root)
+      render(<Drawer launcher={launcher} ctx={ctx} model={model} save={save} send={send} action={action} setPrompt={p => {model.prompt=p;queueRender()}} runImage={runImage} />,tab.root)
       renderWeather(); messages.refresh()
     })
   }
@@ -86,7 +88,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   function changeChat(chat: string | null) {
     if (chat === activeChat) return
-    activeChat = chat; model.chatId=chat; model.state=null; model.prompt=undefined; model.gallery=readGallery(chat)
+    activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.prompt=undefined; model.gallery=readGallery(chat)
     model.error=undefined; model.scan=undefined; model.imageError=undefined
     queueRender()
   }
@@ -133,6 +135,6 @@ export function setup(ctx: SpindleFrontendContext) {
   queueRender(); request()
   return () => {
     disposed=true; clearTimeout(saveTimer); clearTimeout(savedTimer); clearInterval(clock)
-    listeners.forEach(fn => fn()); messages.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
+    listeners.forEach(fn => fn()); messages.destroy(); launcher.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
   }
 }

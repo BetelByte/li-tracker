@@ -7,12 +7,15 @@ import { Weather } from './weather'
 type Send = (message: FrontendMessage) => boolean
 export function SceneView({ state }: {state: TrackerState}) {
   const s = state.scene
-  return <>{s.datetime || s.location || s.weather ? <article class="lit-scene" data-tod={s.timeOfDay} data-weather={s.weatherKind}>
-    <div class="lit-scene-visual"><Weather kind={s.weatherKind} size={182} /></div><div class="lit-scene-scrim" />
-    <span class="lit-scene-tod">{s.timeOfDay === 'unknown' ? 'Field observation' : s.timeOfDay} / Field observation</span>
-    <div class="lit-scene-body"><div class="lit-overline">Current scene</div><h2 class="lit-scene-date">{s.location || 'Unknown location'}</h2><div class="lit-scene-rows">{s.datetime && <span class="lit-scene-chip">◷ {s.datetime}</span>}{s.weather && <span class="lit-scene-chip">◈ {s.weather}</span>}</div></div>
-  </article> : <Empty title="No scene yet" hint="Generate a reply or run a scan to record the current scene." />}
-  {state.outfits.length > 0 && <><h2 class="lit-section-title">Wardrobe</h2><div class="lit-story-grid">{state.outfits.map(o => <article key={o.id} class="lit-card lit-col"><div class="lit-row wrap between"><strong>{o.character}</strong><Chip tone="accent">{o.look}</Chip></div><p class="lit-desc">{o.description}</p></article>)}</div></>}</>
+  return <>{s.datetime || s.location || s.weather || s.timeOfDay !== 'unknown' ? <article class="lit-scene-note">
+    <div class="lit-scene-heading"><div class="lit-overline">Scene report</div>{s.timeOfDay !== 'unknown' && <span class="lit-scene-period">{s.timeOfDay}</span>}</div>
+    <h2 class="lit-place">{s.location || 'Location not recorded'}</h2>
+    <dl class="lit-observations"><div><dt>Time</dt><dd>{s.datetime || 'Not recorded'}</dd></div>
+      <div><dt>Weather</dt><dd>{s.weather && <Weather kind={s.weatherKind} size={28} />}{s.weather || 'Not recorded'}</dd></div></dl>
+  </article> : <Empty title="No scene recorded" hint="Continue the chat, or choose Settings → Rescan now. Time, location and weather appear here when the tracker finds them." />}
+    <section class="lit-wardrobe" aria-label="Wardrobe"><h2 class="lit-section-title">Wardrobe <span>{state.outfits.length}</span></h2>
+      {state.outfits.length ? <ul>{state.outfits.map(o => <li key={o.id}><div class="lit-outfit-heading"><strong>{o.character || 'Unnamed character'}</strong>{o.look && <Chip tone="accent">{o.look}</Chip>}</div>{o.description && <p class="lit-desc">{o.description}</p>}</li>)}</ul> : <p class="lit-desc">Outfit details appear here when a reply describes what someone wears.</p>}
+    </section></>
 }
 const axes = [['bond', '❤️ Bond', 'rose'], ['trust', '🤝 Trust', 'sky'], ['arousal', '🔥 Arousal', 'ember']] as const
 function Spark({ history }: {history: number[]}) {

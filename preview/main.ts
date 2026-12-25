@@ -1,0 +1,43 @@
+// Local, in-memory host. Never connects to Lumiverse or to a provider.
+import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
+import { setup } from '../src/frontend'
+import { DEFAULT_SETTINGS, emptyState, type BackendMessage, type FrontendMessage } from '../src/shared'
+const $ = <T extends HTMLElement = HTMLElement>(q:string) => document.querySelector<T>(q)!
+const query = new URLSearchParams(location.search)
+const chatId = 'preview'; let state = emptyState(chatId), settings = structuredClone(DEFAULT_SETTINGS)
+if (!query.has('empty')) {
+  state.updatedAt = Date.now()
+  state.scene = {location:'The Saltglass Observatory at the Northern Breakwater', datetime:'Seventeenth of Frostwane · 19:42, after the last ferry', weather:'Wind-driven rain; patches of sea fog along the harbor wall', timeOfDay:'evening', weatherKind:'rain'}
+  state.outfits = [{id:'mira', character:'Mira Vale', look:'Fieldwear', description:'A rain-darkened expedition coat with brass clasps.'},{id:'ivo', character:'Ivo Ren', look:'Harbor watch uniform', description:'A slate jacket, salt-stained cuffs and leather gloves.'}]
+  state.relationships = [{id:'a',from:'Mira Vale',to:'Ivo Ren',stage:'Uneasy allies',mood:'Guarded warmth',tension:'medium',bond:72,trust:61,arousal:28,note:'Ivo lent Mira the tide clock.',history:[41,52,66,72]}]
+}
+const journal = $('#journal'), action = $<HTMLButtonElement>('#action'), extras = $('#extras-toggle'), draft = $('#composer input')
+const keyboard = () => ({visible:document.activeElement === draft})
+const drawer = () => ({open:!journal.hidden, tabId:'li-tracker'})
+const drawerListeners = new Set<(v:ReturnType<typeof drawer>)=>void>(), keyboardListeners = new Set<()=>void>()
+const backendListeners = new Set<(v:BackendMessage)=>void>()
+const activations = new Set<()=>void>()
+function show(open:boolean) { journal.hidden=!open; drawerListeners.forEach(fn=>fn(drawer())); if(open) activations.forEach(fn=>fn()) }
+function dismissExtras() {action.hidden=true; extras.setAttribute('aria-expanded','false')}
+extras.onclick=()=>{action.hidden=!action.hidden; extras.setAttribute('aria-expanded',String(!action.hidden))}
+$('#theme').onclick=()=>{const el=document.documentElement;el.dataset.themeMode=el.dataset.themeMode==='dark'?'light':'dark'}
+$('#close').onclick=()=>show(false)
+document.onkeydown=e=>{if(e.key==='Escape' && !journal.hidden) show(false)}
+draft.onfocus = draft.onblur = () => queueMicrotask(()=>keyboardListeners.forEach(fn=>fn()))
+const push = (v:BackendMessage) => backendListeners.forEach(fn=>fn(v))
+const permissions={ui_panels:!query.has('no-panels'),generation:true,image_gen:true,images:true}
+const snapshot=()=>push({type:'state',state,settings,chatId,hasUser:true,permissions})
+const ctx = {
+  ui:{
+    mount:()=>$('#dock').appendChild(document.createElement('div')),
+    registerDrawerTab:()=>({root:$('#drawer'),activate:()=>show(true),onActivate:(fn:()=>void)=>{activations.add(fn);return ()=>activations.delete(fn)},destroy:()=>{}}),
+    registerInputBarAction:({label}:{label:string})=>({onClick:(fn:()=>void)=>{action.textContent=label;action.onclick=()=>{dismissExtras();fn()};return ()=>{action.onclick=null}},destroy:()=>{action.hidden=true}}),
+    createFloatWidget:()=>{const el=document.createElement('div');el.id='widget';document.body.append(el);return {root:el,destroy:()=>el.remove()}},
+    events:{getKeyboardState:keyboard, getDrawerState:drawer, onDrawerChange:(fn:(v:ReturnType<typeof drawer>)=>void)=>{drawerListeners.add(fn);return ()=>drawerListeners.delete(fn)}, onKeyboardChange:(fn:()=>void)=>{keyboardListeners.add(fn);return ()=>keyboardListeners.delete(fn)}},
+  },
+  dom:{addStyle:(css:string)=>{const s=document.createElement('style');s.textContent=css;document.head.append(s);return ()=>s.remove()},listMessageElements:()=>[]},
+  getActiveChat:()=>({chatId}), events:{on:()=>()=>{},emit:()=>{}},
+  onBackendMessage:(fn:(v:BackendMessage)=>void)=>{backendListeners.add(fn);return ()=>backendListeners.delete(fn)},
+  sendToBackend:(m:FrontendMessage)=>{if(m.type==='get_state')snapshot();else if(m.type==='save_settings'){settings={...settings,...m.settings};snapshot()}else if(m.type==='list_options')push({type:'options',options:{connections:[],imageConnections:[],imageGenAvailable:false}})},
+} as unknown as SpindleFrontendContext
+const stop=setup(ctx); window.addEventListener('pagehide',stop,{once:true})
