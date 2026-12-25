@@ -1,5 +1,7 @@
 import { CYOA_TAGS, MACROS, type MacroName, type Settings, type TrackerState } from '../shared'
 
+import { storySections, scansEnabled } from './sections'
+
 export const TRACKER_SENTINEL = 'LI-TRACKER STATE'
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim()
 const section = (title: string, lines: string[]) => lines.length ? `${title}:\n${lines.map(line => `- ${clean(line)}`).join('\n')}` : ''
@@ -56,11 +58,14 @@ export function macroValues(state: TrackerState | null, settings: Settings): Rec
     ...Object.entries(s.ledger.flags).map(([k,v]) => `${k}: ${v}`),
     `Last crossroads choice: ${s.cyoa.lastMajor ?? s.ledger.majorChoices.at(-1)?.choice ?? 'none yet'}`,
     ...(s.ledger.majorChoices.length ? ['Major choices:', ...s.ledger.majorChoices.map(p => p.choice)] : []),
-    ...(s.ledger.revealedPlots.length ? [`Revealed plots: ${s.ledger.revealedPlots.join(', ')}`] : []),
+    ...(t.plots && s.ledger.revealedPlots.length ? [`Revealed plots: ${s.ledger.revealedPlots.join(', ')}`] : []),
   ])
+  if (!scansEnabled(settings)) return out
   out.li_tracker = [`${TRACKER_SENTINEL} — canon; stay consistent, never narrate this in the reply`, ...[
     out.li_scene,out.li_weather,out.li_outfits,out.li_relationships,out.li_secrets,out.li_stats,out.li_persona,out.li_npcs,out.li_plots,out.li_motives,out.li_ledger,
   ].filter(Boolean)].join('\n\n')
-  out.li_state_json = JSON.stringify(s)
+  out.li_state_json = JSON.stringify({version:s.version,chatId:s.chatId,updatedAt:s.updatedAt,messageCount:s.messageCount,
+    scan:{...s.scan,error:null},...storySections(s,t),
+    ...(settings.cyoa.enabled && {cyoa:{staged:s.cyoa.staged,...(t.ledger && {lastMajor:s.cyoa.lastMajor})}})})
   return out
 }

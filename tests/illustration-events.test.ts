@@ -1,7 +1,7 @@
 // @ts-ignore Bun supplies its test runner.
 import {expect,test} from 'bun:test'
 import type { ImageGenConnectionDTO } from 'lumiverse-spindle-types'
-import type { BackendMessage,FrontendMessage } from '../src/shared'
+import {DEFAULT_SETTINGS, type BackendMessage,type FrontendMessage,type TrackerToggles} from '../src/shared'
 import { profileBinding } from '../src/backend/image-provider'
 
 test('1.3.0 stages, edits, then commits a normal reply: one automatic image, saved for its chat with no drawer',async()=>{
@@ -9,8 +9,10 @@ test('1.3.0 stages, edits, then commits a normal reply: one automatic image, sav
   const events=new Map<string,(p:unknown,u:string)=>void>(),normal={chatId:id,generationId:'gen',generationType:'normal'}
   const profile:ImageGenConnectionDTO={id:'local',name:'Local',provider:'custom_openai',model:'test',api_url:'http://localhost:9000/v1',default_parameters:{},metadata:{},has_api_key:false,is_default:true,created_at:1,updated_at:1}
   const content='<scene><location>Courtyard</location></scene>',row={id:'msg',role:'assistant',content,swipe_id:0,index_in_chat:1}
+  const macros=new Map<string,(ctx:{chatId:string})=>string>()
+  let intercept!:(messages:unknown[],ctx:unknown)=>Promise<unknown>
   let frontend!:(p:FrontendMessage,uid:string)=>void, textCalls=0
-  const api={permissions:{has:()=>true,onChanged:()=>{}},host:{capabilities:{'chat-lean-messages-v1':1}},frontendCapabilities:{declare:()=>{}},log:{warn:(s:string)=>warn.push(s),info:()=>{}},registerMacro:()=>{},registerInterceptor:()=>()=>{},on:(e:string,h:(p:unknown,u:string)=>void)=>{events.set(e,h);return ()=>{}},storage:{getJson:async()=>null},userStorage:{exists:async(p:string,u:string)=>records.has(`${u}:${p}`),getJson:async(p:string,o:{userId:string})=>records.get(`${o.userId}:${p}`),setJson:async(p:string,x:unknown,o:{userId:string})=>{records.set(`${o.userId}:${p}`,structuredClone(x))}},chats:{get:async(chat:string,u:string)=>chat===id && u===uid?{id}:null,getActive:async()=>({id})},chat:{getMessages:async()=>[row]},imageGen:{getConnection:async()=>profile,generate:async(req:unknown)=>{requests.push(req);return {imageId:'saved'}}},generate:async()=>{textCalls++;throw new Error('Unexpected text generation')},onFrontendMessage:(h:typeof frontend)=>{frontend=h},sendToFrontend:(m:BackendMessage)=>{messages.push(m)}}
+  const api={permissions:{has:()=>true,onChanged:()=>{}},host:{capabilities:{'chat-lean-messages-v1':1}},frontendCapabilities:{declare:()=>{}},log:{warn:(s:string)=>warn.push(s),info:()=>{}},registerMacro:(m:{name:string;handler:(ctx:{chatId:string})=>string})=>macros.set(m.name,m.handler),registerInterceptor:(cb:typeof intercept)=>{intercept=cb;return ()=>{}},on:(e:string,h:(p:unknown,u:string)=>void)=>{events.set(e,h);return ()=>{}},storage:{getJson:async()=>null},userStorage:{exists:async(p:string,u:string)=>records.has(`${u}:${p}`),getJson:async(p:string,o:{userId:string})=>records.get(`${o.userId}:${p}`),setJson:async(p:string,x:unknown,o:{userId:string})=>{records.set(`${o.userId}:${p}`,structuredClone(x))}},chats:{get:async(chat:string,u:string)=>chat===id && u===uid?{id}:null,getActive:async()=>({id})},chat:{getMessages:async()=>[row]},imageGen:{getConnection:async()=>profile,generate:async(req:unknown)=>{requests.push(req);return {imageId:'saved'}}},generate:async()=>{textCalls++;throw new Error('Unexpected text generation')},onFrontendMessage:(h:typeof frontend)=>{frontend=h},sendToFrontend:(m:BackendMessage)=>{messages.push(m)}}
   const wait=async(f:()=>boolean)=>{const max=Date.now()+3500;while(!f() && Date.now()<max) await new Promise(r=>setTimeout(r,10));expect(warn).toEqual([]);expect(f()).toBe(true)}
   Object.assign(globalThis,{spindle:api})
   try {
@@ -25,5 +27,19 @@ test('1.3.0 stages, edits, then commits a normal reply: one automatic image, sav
     events.get('CHAT_SWITCHED')!({chatId:null},uid)
     await wait(()=>!!(records.get(`${uid}:illustrations/${id}.json`) as {gallery?:{id:string}[]})?.gallery?.some(i=>i.id==='saved'))
     expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({userId:uid,owner_chat_id:id,prompt:'Setting: Courtyard'});expect(textCalls).toBe(0)
+    // A settings change updates the live macro cache and the interceptor without a new scan.
+    const off=Object.fromEntries(Object.keys(DEFAULT_SETTINGS.trackers).map(k=>[k,false])) as unknown as TrackerToggles
+    const before=records.get(`${uid}:chats/${id}.json`), macro=(key:string)=>macros.get(key)!({chatId:id})
+    expect(macro('li_scene')).toContain('Courtyard')
+    frontend({type:'save_settings',settings:{trackers:off,cyoa:{...DEFAULT_SETTINGS.cyoa,enabled:true}}},uid)
+    await wait(()=>macro('li_tracker')==='' && macro('li_cyoa')!=='')
+    expect(macro('li_state_json')).toBe('')
+    const ctx={userId:uid,chatId:id,generationType:'normal',isDryRun:true}
+    expect(JSON.stringify(await intercept([],ctx))).not.toContain('Courtyard')
+    expect(JSON.stringify(await intercept([],ctx))).toContain('CYOA choices')
+    frontend({type:'save_settings',settings:{trackers:DEFAULT_SETTINGS.trackers}},uid)
+    await wait(()=>macro('li_scene').includes('Courtyard'))
+    expect(records.get(`${uid}:chats/${id}.json`)).toEqual(before)
+    expect(requests).toHaveLength(1)
   } finally {Reflect.deleteProperty(globalThis,'spindle')}
 })

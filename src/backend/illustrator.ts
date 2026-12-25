@@ -1,6 +1,6 @@
 import type { SpindleAPI } from 'lumiverse-spindle-types'
 import { AUTO_CAP, COOLDOWN_MS, scenePrompt, type IllustrationView, type IllustrationControl, type ImageProfileBinding, type ImageAssetChoice } from '../illustrations'
-import type { TrackerState } from '../shared'
+import type { Settings, TrackerState } from '../shared'
 import type { Turn } from './scan'
 import { dispatchImage, imageChoices, profileBinding, referenceSupport } from './image-provider'
 
@@ -21,7 +21,7 @@ export class ChatIllustrator {
   private choices?:ImageAssetChoice[]
   private starts = new Map<string,{serial:number;target:string}>()
   private pending = new Map<string,{generation:string;content:string;serial:number}>()
-  constructor(private api:SpindleAPI, private uid:string, private chat:string, private publish:()=>void, private tracking:()=>boolean) {}
+  constructor(private api:SpindleAPI, private uid:string, private chat:string, private publish:()=>void, private settings:()=>Settings) {}
   private get path() { return `illustrations/${this.chat}.json` }
   get view():IllustrationView|undefined {
     if (!this.book) return undefined
@@ -47,7 +47,7 @@ export class ChatIllustrator {
     this.writes = task.catch(()=>{}); return task
   }
   invalidate() { this.serial++; this.starts.clear(); this.pending.clear() }
-  private allowed() { return this.tracking() && (['image_gen','chats','chat_mutation','generation'] as const).every(p=>this.api.permissions.has(p)) }
+  private allowed() { return this.settings().enabled && (['image_gen','chats','chat_mutation','generation'] as const).every(p=>this.api.permissions.has(p)) }
   private async owned() {
     if (!this.api.permissions.has('chats') || (await this.api.chats.get(this.chat,this.uid))?.id !== this.chat) throw new Error('Cannot verify the chat owner.')
   }
@@ -110,7 +110,7 @@ export class ChatIllustrator {
     const matched = turns.filter(t=>{const p=this.pending.get(t.id); return p && counted.includes(t.id) && p.serial===this.serial && t.role==='assistant' && p.content===t.content && (t.swipe_id??0)===0 && Number.isSafeInteger(t.index_in_chat)})
     for (const id of counted) this.pending.delete(id)
     if (!matched.length) return
-    const serial=this.serial, prompt=scenePrompt(state)
+    const serial=this.serial, prompt=scenePrompt(state,this.settings())
     let run: {profile:ImageProfileBinding; reference:string|null}|undefined
     await this.change(b=>{
       if (!b.enabled || !b.profile || !this.allowed() || serial!==this.serial) return b

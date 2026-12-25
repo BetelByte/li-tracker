@@ -58,7 +58,7 @@ const stat = (o: Dict, id: string, p?: TrackerState['stats'][number]) => {
 
 /** Scans upsert supplied records. A UI patch may explicitly replace lists. Ledger history is append-only. */
 export function mergeState(old: TrackerState, input: unknown, settings = DEFAULT_SETTINGS, mode: 'scan' | 'patch' | 'stored' = 'scan'): TrackerState {
-  const o = obj(input), t = mode === 'scan' ? settings.trackers : DEFAULT_SETTINGS.trackers
+  const o = obj(input), t = mode === 'stored' ? DEFAULT_SETTINGS.trackers : settings.trackers
   const s = obj(o.scene), l = obj(o.ledger), c = obj(o.cyoa)
   const next = { ...old, scene: { ...old.scene }, ledger: { ...old.ledger }, cyoa: { ...old.cyoa } }
   const replace = mode !== 'scan'
@@ -99,19 +99,24 @@ export function mergeState(old: TrackerState, input: unknown, settings = DEFAULT
     }
     next.ledger.majorChoices = choices
   }
-  if (t.ledger || t.plots) {
+  // Reveal links belong to both trackers. Do not copy paused facts into the active one.
+  // Loading must preserve the two records as saved (one tracker may have been paused).
+  if (mode === 'stored') next.ledger.revealedPlots = [...new Set(list(l.revealedPlots).map(v => text(v)).filter(Boolean))]
+  else if (t.ledger && t.plots) {
     next.ledger.revealedPlots = [...new Set([...old.ledger.revealedPlots, ...names(l.revealedPlots).map(v => next.plots.find(p => slug(p.title) === slug(v))?.id ?? slug(v)).filter(Boolean), ...next.plots.filter(p => p.revealed).map(p => p.id)])]
-    if (t.plots) next.plots = next.plots.map(p => !p.revealed && next.ledger.revealedPlots.some(v => v === p.id || slug(v) === slug(p.title)) ? { ...p, revealed: true } : p)
+    next.plots = next.plots.map(p => !p.revealed && next.ledger.revealedPlots.some(v => v === p.id || slug(v) === slug(p.title)) ? { ...p, revealed: true } : p)
   }
-  if (replace && Array.isArray(c.staged)) {
+  if (replace && (mode === 'stored' || settings.cyoa.enabled) && Array.isArray(c.staged)) {
     next.cyoa.staged = []
     for (const raw of c.staged) {
       const row = obj(raw), title = text(row.title), cost = int(row.cost, 0, 1, 3)
       if (title && cost && !next.cyoa.staged.some(p => p.title === title) && next.cyoa.staged.reduce((n,p) => n + p.cost,0) + cost <= 3) next.cyoa.staged.push({title,cost})
     }
   }
-  if (replace && c.lastMajor === null) next.cyoa.lastMajor = null
-  else if (replace && typeof c.lastMajor === 'string') next.cyoa.lastMajor = text(c.lastMajor) || null
+  if (replace && t.ledger && (mode === 'stored' || settings.cyoa.enabled)) {
+    if (c.lastMajor === null) next.cyoa.lastMajor = null
+    else if (typeof c.lastMajor === 'string') next.cyoa.lastMajor = text(c.lastMajor) || null
+  }
   return next
 }
 

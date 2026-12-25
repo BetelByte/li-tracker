@@ -33,7 +33,7 @@ export function Images({ state, settings, options, save, prompt, setPrompt, gall
       {error && <Banner tone="danger">{error}</Banner>}
       <Text area label="Image prompt" value={prompt} set={setPrompt} />
       <div class="lit-row wrap">
-        <button type="button" class="lit-btn ghost" onClick={() => setPrompt(scenePrompt(state))}>Use current scene</button>
+        <button type="button" class="lit-btn ghost" onClick={() => setPrompt(scenePrompt(state,settings))}>Use current scene</button>
         <button type="button" class="lit-btn" disabled={!!pending || !prompt.trim() || !canEnhance} onClick={() => run('enhance_prompt',prompt)}>Enhance</button>
       </div>
       <div class="lit-hint">Manual prompt enhancement is optional and receives text only, never the reference image.</div>
@@ -53,7 +53,7 @@ export function Images({ state, settings, options, save, prompt, setPrompt, gall
       {broken === latest.url ? <Banner tone="warn">This image could not be loaded.</Banner> : <div class="lit-img-preview">
         <img src={latest.url} alt={latest.prompt || 'Generated scene illustration'} onError={() => setBroken(latest.url)} /></div>}
     </article>}
-    {studio && <IllustrationControls key={state.chatId} scenePreview={scenePrompt(state)} chatId={state.chatId} studio={studio} options={options} send={send} />}
+    {studio && <IllustrationControls key={state.chatId} scenePreview={scenePrompt(state,settings)} chatId={state.chatId} studio={studio} options={options} send={send} />}
     <article class="lit-card"><h2 class="lit-card-title">Manual image settings</h2>
       <ImageControls value={settings.imageGen} options={options} set={imageGen => save({imageGen})} />
     </article>

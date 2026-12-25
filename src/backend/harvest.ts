@@ -1,4 +1,5 @@
 import type { Settings, TrackerState } from '../shared'
+import { scansEnabled } from './sections'
 import { extractJson, mergeState, obj, slug, text, type Dict } from './state'
 
 const entity = (s: string) => s.replace(/&(amp|lt|gt|quot|apos|#39);/gi, (_, k: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" })[k.toLowerCase()] ?? _)
@@ -31,16 +32,19 @@ function ledgerPatch(raw: Dict): Dict {
 
 /** Only the selected assistant replies are evidence. CYOA tags are proposals, not choices. */
 export function harvest(old: TrackerState, messages: ReadonlyArray<{role: string; content: string}>, settings: Settings): TrackerState {
+  if (!scansEnabled(settings)) return old
+  const t = settings.trackers
   let state = old
   for (const m of messages) {
     if (m.role !== 'assistant') continue
-    const header = inside(m.content,'scene'), dash = inside(m.content,'dashboard'), plots = inside(m.content,'hiddenplots')
+    const header = t.scene || t.weather ? inside(m.content,'scene') : ''
+    const dash = t.outfits || t.relationships || t.secrets ? inside(m.content,'dashboard') : ''
     for (const tag of tags(m.content,'json')) {
       const parsed = extractJson(tag.body)
       if (parsed) state = mergeState(state, ledgerPatch(parsed), settings)
     }
     const scene: Dict = {}
-    for (const key of ['datetime','location','weather']) {
+    for (const key of [...(t.scene ? ['datetime','location'] : []), ...(t.weather ? ['weather'] : [])]) {
       const value = tags(header,key).at(-1)
       if (value && bodyText(value.body)) scene[key] = bodyText(value.body)
     }
@@ -52,13 +56,13 @@ export function harvest(old: TrackerState, messages: ReadonlyArray<{role: string
       const groups = { storm: /^(thunder|storm)/, snow: /^(snow|blizzard)/, rain: /^(rain|drizzl)/, fog: /^(fog|mist)/, wind: /^(wind|breez)/, partly: /^partly/, cloudy: /^(overcast|cloud)/, heat: /^(heat|hot)/, cold: /^(cold|freez)/, clear: /^(clear|sunny)/ }
       scene.weatherKind = Object.keys(groups).find(k => groups[k as keyof typeof groups].test(match))
     }
-    const outfits = tags(inside(dash,'outfits'),'outfit').map(({attrs,body}) => ({character: attrs.char, look: attrs.look, description: bodyText(body)}))
-    const relationships = tags(inside(dash,'relationships'),'rel').map(({attrs,body}) => {
+    const outfits = (t.outfits ? tags(inside(dash,'outfits'),'outfit') : []).map(({attrs,body}) => ({character: attrs.char, look: attrs.look, description: bodyText(body)}))
+    const relationships = (t.relationships ? tags(inside(dash,'relationships'),'rel') : []).map(({attrs,body}) => {
       const [from,to] = text(attrs.name).split(/\s*(?:→|->|↔|↦)\s*/)
       return {...attrs, from, to, note: bodyText(body)}
     })
-    const secrets = tags(inside(dash,'secrets'),'secret').map(({attrs,body}) => ({...attrs, detail: bodyText(body), ...(/^everyone$/i.test(text(attrs.knows)) ? {revealed: true} : {})}))
-    state = mergeState(state, { scene, outfits, relationships, secrets, plots: tags(plots,'plot').map(({attrs,body}) => ({...attrs, detail: bodyText(body), revealed: state.ledger.revealedPlots.includes(slug(attrs.title))})) }, settings)
+    const secrets = (t.secrets ? tags(inside(dash,'secrets'),'secret') : []).map(({attrs,body}) => ({...attrs, detail: bodyText(body), ...(/^everyone$/i.test(text(attrs.knows)) ? {revealed: true} : {})}))
+    state = mergeState(state, { scene, outfits, relationships, secrets, plots: (t.plots ? tags(inside(m.content,'hiddenplots'),'plot') : []).map(({attrs,body}) => ({...attrs, detail: bodyText(body), revealed: t.ledger && state.ledger.revealedPlots.includes(slug(attrs.title))})) }, settings)
   }
   return state
 }

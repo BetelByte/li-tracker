@@ -6,6 +6,7 @@ import { Drawer, type Model } from './drawer'
 import { WeatherWidget } from './weather'
 import { mountMessages } from './messages'
 import { mountLauncher } from './launcher'
+import { visualScopeReduced } from '../illustrations'
 import type { GalleryImage } from './images'
 import { mark, readLocal, writeLocal } from './primitives'
 
@@ -39,8 +40,16 @@ export function setup(ctx: SpindleFrontendContext) {
       renderWeather(); messages.refresh()
     })
   }
+  function setSettings(next: Settings) {
+    // Drafts can contain copied scene fields or an enhancement based on them.
+    if (visualScopeReduced(model.settings,next)) {
+      model.prompt=undefined
+      if (imageJob?.type === 'enhance_prompt') { imageJob=undefined; model.pending=undefined }
+    }
+    model.settings=next
+  }
   function save(patch: Partial<Settings>) {
-    model.settings = {...model.settings,...patch}; draft = {...draft,...patch}; model.saving = 'Saving…'
+    setSettings({...model.settings,...patch}); draft = {...draft,...patch}; model.saving = 'Saving…'
     if (patch.weatherWidget !== undefined) writeLocal('weather-open',patch.weatherWidget)
     queueRender(); clearTimeout(saveTimer); clearTimeout(savedTimer)
     saveTimer = setTimeout(flushSave,350)
@@ -108,7 +117,7 @@ export function setup(ctx: SpindleFrontendContext) {
         sent=undefined
         if (!draft) { model.saving='Saved'; savedTimer=setTimeout(() => {model.saving='';queueRender()},1800) }
       }
-      model.settings={...msg.settings,...sent,...draft}
+      setSettings({...msg.settings,...sent,...draft})
     } else if (msg.type === 'options') model.options=msg.options
     else if (msg.type === 'scan_status') { if (msg.status.chatId === model.chatId) model.scan=msg.status }
     else if (msg.type === 'enhanced_prompt' || msg.type === 'image_result') {
