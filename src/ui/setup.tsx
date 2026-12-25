@@ -102,7 +102,7 @@ export function setup(ctx: SpindleFrontendContext) {
   function changeChat(chat: string | null) {
     if (chat === activeChat) return
     activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.studio=undefined; model.prompt=undefined; model.gallery=readGallery(chat)
-    model.error=undefined; model.scan=undefined; model.imageError=undefined
+    model.waitingForFirstMessage=undefined; model.error=undefined; model.scan=undefined; model.imageError=undefined
     queueRender()
   }
   function onBackend(payload: unknown) {
@@ -112,7 +112,7 @@ export function setup(ctx: SpindleFrontendContext) {
       const chat = ctx.getActiveChat().chatId
       changeChat(chat)
       if (msg.hasUser && msg.chatId !== chat) return
-      model.state=msg.state; model.studio=msg.studio; model.permissions=msg.permissions; model.hasUser=msg.hasUser
+      model.state=msg.state; model.studio=msg.studio; model.permissions=msg.permissions; model.hasUser=msg.hasUser; model.waitingForFirstMessage=msg.waitingForFirstMessage
       if (sent && Object.keys(sent).every(key => {
         const k=key as keyof Settings, actual=msg.settings[k], expected=sent?.[k]
         return typeof expected === 'object' && expected !== null ? Object.entries(expected).every(([p,v]) => (actual as unknown as Record<string,unknown>)?.[p] === v) : actual === expected

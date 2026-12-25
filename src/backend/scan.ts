@@ -3,23 +3,26 @@ import { emptyState, type Settings, type TrackerState } from '../shared'
 import { scansEnabled, storySections } from './sections'
 import { extractJson, mergeState, obj, text } from './state'
 
-export interface Turn { id: string; role: 'assistant' | 'user' | 'system'; content: string; swipe_id?: number; index_in_chat?: number }
-const lean = { light: true, includeExtra: false } as const
+import { storyRole, turnPersona } from './turn-gate'
+
+export interface Turn { id: string; role: 'assistant' | 'user' | 'system'; content: string; swipe_id?: number; index_in_chat?: number; personaId?: string }
+const lean = { light: true, includeExtra: true, ownMetadataOnly:true } as const
+const selected = (rows: Turn[]) => rows.filter(m => storyRole(m) !== null).map(m => ({id:m.id,role:m.role,content:m.content,swipe_id:m.swipe_id,index_in_chat:m.index_in_chat,personaId:turnPersona(m)}))
 export async function readTurns(api: SpindleAPI, chatId: string, depth: number, full: boolean): Promise<Turn[]> {
   if (!api.host?.capabilities?.['chat-lean-messages-v1']) {
     const all = await api.chat.getMessages(chatId)
-    return (full ? all : all.slice(-depth)).map(({id,role,content,swipe_id,index_in_chat}) => ({id,role,content,swipe_id,index_in_chat}))
+    return selected(full ? all : all.slice(-depth))
   }
-  if (!full) return api.chat.getMessages(chatId, { ...lean, tail: depth })
+  if (!full) return selected(await api.chat.getMessages(chatId, { ...lean, tail: depth }))
   const all: Turn[] = []
   for (let offset = 0;; offset += 250) {
     const page = await api.chat.getMessages(chatId, { ...lean, limit: 250, offset })
-    all.push(...page)
+    all.push(...selected(page))
     if (page.length < 250) return all
   }
 }
 
-export const sameHistory = (a: Turn[], b: Turn[]) => a.length === b.length && a.every((m,i) => m.id === b[i].id && m.role === b[i].role && m.swipe_id === b[i].swipe_id && m.index_in_chat === b[i].index_in_chat && m.content === b[i].content)
+export const sameHistory = (a: Turn[], b: Turn[]) => a.length === b.length && a.every((m,i) => m.id === b[i].id && m.role === b[i].role && m.swipe_id === b[i].swipe_id && m.index_in_chat === b[i].index_in_chat && m.content === b[i].content && m.personaId === b[i].personaId)
 
 export async function connectionFor(api: SpindleAPI, settings: Settings, userId: string): Promise<ConnectionProfileDTO> {
   if (!api.permissions.has('generation')) throw new Error('Grant the generation permission for the side LLM.')

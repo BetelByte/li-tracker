@@ -413,6 +413,7 @@ export type BackendMessage =
       permissions: Record<string, boolean>
       studio?: IllustrationView
       hasUser: boolean
+      waitingForFirstMessage?: boolean
     }
   | { type: 'options'; options: OptionsPayload }
   | { type: 'scan_status'; status: ScanStatus }
