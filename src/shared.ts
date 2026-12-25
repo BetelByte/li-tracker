@@ -13,6 +13,8 @@
 /* Tracker state                                                       */
 /* ------------------------------------------------------------------ */
 
+import type { ImageProfileBinding, IllustrationView, IllustrationControl } from './illustrations'
+
 export const STATE_VERSION = 1 as const
 
 export type WeatherKind =
@@ -365,6 +367,9 @@ export interface ImageConnectionOption {
   label: string
   provider?: string
   models: string[]
+  binding?: ImageProfileBinding
+  bindingError?:string
+  referenceSupport: string|null
 }
 
 export interface ModelOption {
@@ -396,8 +401,8 @@ export type FrontendMessage =
   | { type: 'stage_pick'; pick: StagedPick; add: boolean }
   | { type: 'record_major'; choice: string; messageId?: string }
   | { type: 'list_options' }
-  | { type: 'generate_image'; prompt: string; messageId?: string }
-  | { type: 'enhance_prompt'; prompt: string }
+  | IllustrationControl
+  | { type: 'generate_image'|'enhance_prompt'; chatId:string; requestId:string; prompt:string; profileId?:string; revision?:string; imageId?:string }
 
 export type BackendMessage =
   | {
@@ -406,6 +411,7 @@ export type BackendMessage =
       state: TrackerState | null
       settings: Settings
       permissions: Record<string, boolean>
+      studio?: IllustrationView
       hasUser: boolean
     }
   | { type: 'options'; options: OptionsPayload }

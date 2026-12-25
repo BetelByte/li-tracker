@@ -2,13 +2,14 @@ import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { useState } from 'preact/hooks'
 import { emptyState, type FrontendMessage, type OptionsPayload, type ScanStatus, type Settings, type TrackerState } from '../shared'
 import { Images, scenePrompt, type GalleryImage } from './images'
+import type { IllustrationView } from '../illustrations'
 import { ago, Empty, Toggle } from './primitives'
 import { Banner, SettingsView, type Save } from './settings'
 import { SceneView, Bonds, Secrets, Stats, Npcs, Plots, Motives, Ledger, Cyoa } from './story'
 
 export interface Model {
   chatId: string | null; state: TrackerState | null; settings: Settings; permissions: Record<string,boolean>; hasUser?: boolean
-  options?: OptionsPayload; scan?: ScanStatus; error?: string; saving: string; gallery: GalleryImage[]; prompt?: string; pending?: string; imageError?: string
+  studio?: IllustrationView; options?: OptionsPayload; scan?: ScanStatus; error?: string; saving: string; gallery: GalleryImage[]; prompt?: string; pending?: string; imageError?: string
 }
 const tabs = ['Scene','Bonds','Secrets','Stats','NPCs','Plots','Motives','Ledger','CYOA','Images','Settings'] as const
 const phases = {idle:'Starting',reading:'Reading',harvesting:'Harvesting',querying:'Querying',merging:'Merging',saving:'Saving'}
@@ -26,7 +27,7 @@ export function Drawer({ launcher, ctx, model:m, save, send, action, setPrompt, 
     Scene: () => <SceneView state={state} />, Bonds: () => <Bonds state={state} send={send} />, Secrets: () => <Secrets state={state} settings={m.settings} />,
     Stats: () => <Stats state={state} />, NPCs: () => <Npcs state={state} />, Plots: () => <Plots state={state} settings={m.settings} />,
     Motives: () => <Motives state={state} />, Ledger: () => <Ledger state={state} />, CYOA: () => <Cyoa state={state} settings={m.settings} send={send} />,
-    Images: () => <Images state={state} settings={m.settings} options={m.options} save={save} prompt={m.prompt ?? scenePrompt(state)} setPrompt={setPrompt} gallery={m.gallery} pending={m.pending} error={m.imageError} run={runImage} canEnhance={m.permissions.generation !== false} />,
+    Images: () => <Images send={send} studio={m.studio} state={state} settings={m.settings} options={m.options} save={save} prompt={m.prompt ?? scenePrompt(state)} setPrompt={setPrompt} gallery={m.gallery} pending={m.pending} error={m.imageError} run={runImage} canEnhance={m.permissions.generation !== false} />,
     Settings: () => <><div class="lit-card"><Toggle label="Floating journal button" hint="Show in mobile chats on this device. You can also use Extras → Open Li-Tracker journal." value={launcher.enabled} set={launcher.setEnabled} /></div><SettingsView ctx={ctx} s={m.settings} options={m.options} save={save} action={action} canScan={!!m.chatId && ready && !m.scan?.running} canReset={!!m.chatId && ready && !m.scan?.running} saving={m.saving} /></>,
   }
   return <div class="lit-scope lit-panel"><header class="lit-header"><div class="lit-title-row"><span class="lit-logo"><Compass /></span><div class="lit-grow"><h1 class="lit-title">Li-Tracker</h1><p class="lit-subtitle">Story field journal</p></div><span role="status" class={`lit-pill ${tone}`}><i class="lit-dot" />{status}</span><Toggle compact disabled={!ready} label="Enable Li-Tracker" value={m.settings.enabled} set={enabled => save({enabled})} /></div>

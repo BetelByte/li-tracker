@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "Li-Tracker",
   "identifier": "li_tracker",
   "author": "BetelByte",
@@ -20,6 +20,6 @@
   ],
   "entry_backend": "dist/backend.js",
   "entry_frontend": "dist/frontend.js",
-  "minimum_lumiverse_version": "1.2.5",
+  "minimum_lumiverse_version": "1.3.0",
   "interceptorTimeoutMs": 15000
 }

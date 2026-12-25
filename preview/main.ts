@@ -1,6 +1,7 @@
 // Local, in-memory host. Never connects to Lumiverse or to a provider.
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { setup } from '../src/frontend'
+import type { IllustrationView } from '../src/illustrations'
 import { DEFAULT_SETTINGS, emptyState, type BackendMessage, type FrontendMessage } from '../src/shared'
 const $ = <T extends HTMLElement = HTMLElement>(q:string) => document.querySelector<T>(q)!
 const query = new URLSearchParams(location.search)
@@ -26,7 +27,8 @@ document.onkeydown=e=>{if(e.key==='Escape' && !journal.hidden) show(false)}
 draft.onfocus = draft.onblur = () => queueMicrotask(()=>keyboardListeners.forEach(fn=>fn()))
 const push = (v:BackendMessage) => backendListeners.forEach(fn=>fn(v))
 const permissions={ui_panels:!query.has('no-panels'),generation:true,image_gen:true,images:true}
-const snapshot=()=>push({type:'state',state,settings,chatId,hasUser:true,permissions})
+const studio: IllustrationView = {enabled:false,every:4,used:0,last:'Off. No automatic requests.',profile:null,reference:null,gallery:[]}
+const snapshot=()=>push({type:'state',state,settings,studio,chatId,hasUser:true,permissions})
 const ctx = {
   ui:{
     mount:()=>$('#dock').appendChild(document.createElement('div')),
@@ -38,6 +40,11 @@ const ctx = {
   dom:{addStyle:(css:string)=>{const s=document.createElement('style');s.textContent=css;document.head.append(s);return ()=>s.remove()},listMessageElements:()=>[]},
   getActiveChat:()=>({chatId}), events:{on:()=>()=>{},emit:()=>{}},
   onBackendMessage:(fn:(v:BackendMessage)=>void)=>{backendListeners.add(fn);return ()=>backendListeners.delete(fn)},
-  sendToBackend:(m:FrontendMessage)=>{if(m.type==='get_state')snapshot();else if(m.type==='save_settings'){settings={...settings,...m.settings};snapshot()}else if(m.type==='list_options')push({type:'options',options:{connections:[],imageConnections:[],imageGenAvailable:false}})},
+  sendToBackend:(m:FrontendMessage)=>{
+    if(m.type==='get_state') snapshot()
+    else if(m.type==='save_settings'){settings={...settings,...m.settings};snapshot()}
+    else if(m.type==='list_options') push({type:'options',options:{connections:[],imageConnections:[],imageGenAvailable:false}})
+    else if(m.type==='illustration_control' && m.chatId===chatId && m.action==='interval' && m.every && m.every>=1 && m.every<=50){studio.every=m.every;snapshot()}
+  },
 } as unknown as SpindleFrontendContext
 const stop=setup(ctx); window.addEventListener('pagehide',stop,{once:true})
