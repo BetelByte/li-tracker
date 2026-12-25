@@ -1,3 +1,4 @@
+import {testChoiceLifecycle} from './choice-lifecycle'
 import {mountMessages} from '../../src/ui/messages'
 import {DEFAULT_SETTINGS} from '../../src/shared'
 import css from '../../src/styles.css' with {type:'text'}
@@ -34,7 +35,7 @@ async function test(mode) {
       releaseAnchor=()=>{dispose?.();root.remove();releaseAnchor=undefined}
     }
   }
-  const ctx={getActiveChat:()=>({chatId:'test'}),
+  const ctx={getActiveChat:()=>({chatId:'test'}),composer:{getState:()=>({chatId:'test',mounted:true,text:''})},
     dom:{listMessageElements:()=>Array.from(space.querySelectorAll('[data-message-id]'),element=>({messageId:element.dataset.messageId,element})),
       getMessageId:el=>el.closest('[data-message-id]')?.dataset.messageId??null,
       inject(el){return el.appendChild(document.createElement('div'))},uninject(el){el.remove()}},
@@ -82,4 +83,5 @@ async function test(mode) {
 }
 const errors=[]
 for(const mode of modes){try{await test(mode)}catch(e){errors.push(`${mode}: ${e.message}`)}}
+try{await testChoiceLifecycle()}catch(e){errors.push(`choice lifecycle: ${e.message}`)}
 parent.postMessage({results,errors},'*')
