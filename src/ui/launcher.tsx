@@ -17,13 +17,7 @@ export function mountLauncher(ctx: SpindleFrontendContext, tab: SpindleDrawerTab
   function open() {
     if (!ctx.getActiveChat().chatId) return
     openedFromChat = true
-    overview(); tab.activate()
-    cancelAnimationFrame(focusFrame)
-    focusFrame = requestAnimationFrame(() => {
-      const picker = tab.root.querySelector<HTMLElement>('.lit-section-picker select')
-      const target = picker?.offsetWidth ? picker : tab.root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      target?.focus({preventScroll:true})
-    })
+    tab.activate(); overview()
   }
   // Use the dock (not the bottom of the window) as the lower limit. Preserve
   // fractions, not pixels, so rotation and a growing composer do not strand it.
