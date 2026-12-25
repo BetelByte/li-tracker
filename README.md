@@ -1,8 +1,10 @@
-# Li-Tracker 0.3.0
+# Li-Tracker 0.3.1
 
 Li-Tracker is a Spindle extension for Lumiverse. It tracks the scene, outfits, relationships, secrets, stats, NPCs, plots, motives, and choices. Open the Li-Tracker drawer to view the state, or use `{{li_tracker}}` and other `{{li_*}}` macros in a preset.
 
 This release contains only the extension. It does not include a preset file.
+
+**0.3.1 fix:** Scene chips and inline choices now wrap below the reply instead of squeezing its text into a narrow column on phones.
 
 ## Install in Lumiverse
 
@@ -65,6 +67,8 @@ From a clean checkout, use Bun (verified with 1.5.0):
 bun install --frozen-lockfile --ignore-scripts
 bun run typecheck
 bun run build
+# Optional layout regression (requires Python 3 and Chromium)
+python3 tests/browser/check-reply-layout.py
 bun test
 ```
 

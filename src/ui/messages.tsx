@@ -20,7 +20,7 @@ function picks(tag:string,content:string):StagedPick[] {
 function choiceEnabled(settings:Settings,tag:string) {
   return settings.enabled && settings.cyoa.enabled && tag!=='scene' && (tag!==CYOA_TAGS.major || settings.cyoa.major)
 }
-type Entry={cards:Map<string,string>; root?:Element; selected?:string; confirm?:{tag:string;title:string}; error?:string}
+type Entry={cards:Map<string,string>; selected?:string; confirm?:{tag:string;title:string}; error?:string}
 type RawMessage={id:string;chat_id?:string;content:string;is_user:boolean;role?:string;extra?:Record<string,unknown>}
 type MessageEvent={messageId?:string; chatId?:string; generationType?:string; backgroundSwipe?:boolean; message?:RawMessage}
 function assistantMessage(m:RawMessage) {return !m.is_user && (!m.role || m.role==='assistant') && !m.extra?.is_system && m.extra?.role!=='system' && m.extra?.spindle_role!=='system'}
@@ -33,11 +33,15 @@ export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:F
   let active=true, queued=false, chatId:string|null=null, trayId:string|null=null, expanded=false, generating=false
   let sending:Entry|undefined, pending:{title:string;add:boolean}|undefined, stageTimer:ReturnType<typeof setTimeout>|undefined
   const storageKey=(id:string)=>`pick:${chatId}:${id}`
-  const remove=(e:Entry)=>{if(e.root){render(null,e.root);ctx.dom.uninject(e.root);e.root=undefined}}
+  // ui.mount() returns one root per mount name, not one per message. The
+  // 1.3.0 UI decorator gets a separate root for each live body-after slot.
+  // Its UI signature is not present in spindle-types 0.6.88.
+  type MessagePlacement={registerDomDecorator?(options:{mount:'message_body_after';render:(root:HTMLElement)=>()=>void}):()=>void}
+  const placements=new Map<HTMLElement,string>()
   const clearStage=()=>{pending=undefined; clearTimeout(stageTimer)}
   function syncChat() {
     const next=ctx.getActiveChat().chatId
-    if(next!==chatId){entries.forEach(remove);entries.clear();reads.clear();tried.clear();clearStage();blocked=null;chatId=next;trayId=null;expanded=false;generating=false}
+    if(next!==chatId){entries.clear();reads.clear();tried.clear();clearStage();blocked=null;chatId=next;trayId=null;expanded=false;generating=false}
   }
   function entry(id:string) {
     let e=entries.get(id)
@@ -118,19 +122,14 @@ export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:F
       queued=false;if(!active) return
       syncChat();const m=get(), id=latest()
       if(pending && m.staged.some(s=>s.title===pending?.title)===pending.add) clearStage()
-      // Host injections replay when a virtualized bubble remounts. Update
-      // detached roots too, so no disabled card can reappear on scroll.
-      const bubbles=new Map(ctx.dom.listMessageElements().map(v=>[v.messageId,v.element]))
-      for(const [key,e] of entries){
-        const bubble=bubbles.get(key);if(!bubble && !e.root) continue
-        const body=[...e.cards].map(([tag,content])=>card(key,e,tag,content)).filter(Boolean)
-        if(!body.length){remove(e);continue}
-        if(!e.root && bubble) e.root=ctx.dom.inject(bubble,'')
-        if(e.root) render(<div class="lit-scope lit-msg">{body}{e.error && <p class="lit-banner danger" role="alert">{e.error}</p>}</div>,e.root)
+      for(const [root,key] of placements){
+        const e=entries.get(key)
+        const body=e && [...e.cards].map(([tag,content])=>card(key,e,tag,content)).filter(Boolean)
+        render(e && body?.length ? <div class="lit-scope lit-msg">{body}{e.error && <p class="lit-banner danger" role="alert">{e.error}</p>}</div> : null,root)
       }
       paintTray(id)
       if(id && dock && m.settings.enabled && m.settings.cyoa.enabled && !entries.has(id) && !tried.has(id) && !generating) void loadRaw(id)
-      if(!canIntercept) for(const key of bubbles.keys()) if(!entries.has(key) && !tried.has(key)) void loadRaw(key)
+      if(!canIntercept) for(const key of placements.values()) if(!entries.has(key) && !tried.has(key)) void loadRaw(key)
     })
   }
   function receive(p:SpindleMessageTagIntercept) {
@@ -157,6 +156,16 @@ export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:F
     finally {if(reads.get(id)===token) reads.delete(id)}
   }
   const off=canIntercept ? [...hidden,...tags].map(tagName=>ctx.messages.registerTagInterceptor({tagName,removeFromMessage:true},hidden.includes(tagName)?()=>{}:receive)) : []
+  // Do not guess at a card descendant or use the card itself as a fallback.
+  // Without a body-after slot the journal and floating choices remain usable.
+  const unregister=(ctx.ui as MessagePlacement).registerDomDecorator?.({
+    mount:'message_body_after',render(root){
+      const key=ctx.dom.getMessageId(root)
+      if(active && key){root.classList.add('lit-msg-slot');placements.set(root,key);refresh()}
+      return ()=>{placements.delete(root);render(null,root)}
+    }
+  })
+  if(unregister) off.push(unregister)
   const on=(name:string,fn:(p:MessageEvent)=>void)=>off.push(ctx.events.on(name,p=>{
     syncChat();const data=(p??{}) as MessageEvent, scope=data.chatId ?? data.message?.chat_id
     if(!scope || scope===chatId) fn(data)
@@ -174,7 +183,7 @@ export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:F
   for(const name of ['MESSAGE_SWIPED','SWIPE_EDITED','MESSAGE_EDITED','MESSAGE_DELETED']) on(name,data=>{
     const id=data.messageId ?? data.message?.id
     if(id){
-      const e=entries.get(id);if(e) remove(e);entries.delete(id);reads.delete(id);tried.add(id)
+      entries.delete(id);reads.delete(id);tried.add(id)
       if(trayId===id) collapse()
       if(name!=='MESSAGE_DELETED'){if(data.message && typeof data.message.content==='string') raw(id,data.message);else void loadRaw(id)}
     }
@@ -184,5 +193,5 @@ export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:F
   if(ui?.onKeyboardChange) off.push(ui.onKeyboardChange(refresh))
   if(ui?.onDrawerChange) off.push(ui.onDrawerChange(refresh))
   refresh()
-  return {refresh,destroy(){active=false;off.forEach(stop=>stop());clearStage();reads.clear();tried.clear();entries.forEach(remove);entries.clear();if(dock)render(null,dock)}}
+  return {refresh,destroy(){active=false;off.forEach(stop=>stop());clearStage();reads.clear();tried.clear();for(const root of placements.keys()) render(null,root);placements.clear();entries.clear();if(dock)render(null,dock)}}
 }

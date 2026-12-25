@@ -486,8 +486,11 @@
 .lit-toast.ok { border-color: color-mix(in srgb, var(--lit-success) 50%, transparent); color: var(--lit-success); }
 
 /* ---------- In-chat widgets ---------- */
+.lit-msg-slot { min-width: 0; max-width: 100%; }
+.lit-msg-slot:empty { display: none; }
 .lit-msg { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; font-family: var(--lit-font); font-size: var(--lit-t13); line-height: 1.4; color: var(--lit-text); text-align: left; width: 100%; max-width: 100%; }
 .lit-msg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.lit-msg-chips > .lit-msg-chip { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .lit-msg-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 7px; border-radius: var(--lit-pill); font-size: var(--lit-t12); font-weight: 600; line-height: 1.2; color: var(--lit-text); background: color-mix(in srgb, var(--lit-surface) 88%, transparent); border: 1px solid var(--lit-border); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 @supports not (color: color-mix(in srgb, red, blue)) { .lit-msg-chip { background: var(--lit-surface); } }
 .lit-msg-chip .lit-icon { width: 14px; height: 14px; color: var(--lit-accent-ink); }

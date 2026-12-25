@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reply layout regression</title>
+<style>
+/* Layout-only fixture of the 1.3.0 MessageList virtual row and the two
+   *MessageDefault cards. Keep the duplicate message IDs and flex bases. */
+* { box-sizing:border-box } body { margin:0; font:14px/1.65 sans-serif }
+.list { padding:16px 20px 0 } .space { position:relative } .row { position:absolute; width:100%; contain:layout style }
+.card { display:flex; gap:10px; position:relative } .column { flex:1; min-width:0 }
+.minimal { padding:12px; border:1px solid silver } .minimal .column { max-width:85% }
+.avatar { flex:none; width:36px; height:36px } .header { display:flex; flex-wrap:wrap; gap:6px }
+.actions { flex:none } .bubble .actions { position:absolute; top:20px; right:24px }
+.bubble { overflow:hidden; contain:layout style paint } .bubble .column { display:flex; flex-direction:column; max-width:100% }
+.bubble .header { padding:20px 24px 0 } .bubble .content { padding:16px 24px 22px }
+.prose { display:flow-root; overflow-wrap:break-word } [data-spindle-mount] { display:contents }
+@media (max-width:480px) {
+  .list { padding:6px 6px 0 } .minimal { padding:34px 8px 8px; gap:6px }
+  .minimal .column { max-width:100% } .minimal .avatar { width:34px; height:34px }
+  .minimal .header { flex-direction:column } .minimal .actions { position:absolute; top:6px; right:6px }
+  .bubble { padding-top:30px } .bubble .header { padding:10px 10px 0 } .bubble .content { padding:8px 10px 12px }
+  .bubble .actions { top:6px; right:10px }
+}
+</style>
+<div class="list"><div class="space"></div></div><div class="lit-choices-slot"></div><pre id="result"></pre>
+<script type="module" src="./fixture.js"></script>
