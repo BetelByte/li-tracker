@@ -1,0 +1,29 @@
+// @ts-ignore Bun supplies its test runner.
+import {expect,test} from 'bun:test'
+import type { ImageGenConnectionDTO } from 'lumiverse-spindle-types'
+import type { BackendMessage,FrontendMessage } from '../src/shared'
+import { profileBinding } from '../src/backend/image-provider'
+
+test('1.3.0 stages, edits, then commits a normal reply: one automatic image, saved for its chat with no drawer',async()=>{
+  const uid='owner',id='chat',records=new Map<string,unknown>(),messages:BackendMessage[]=[],warn:string[]=[],requests:unknown[]=[]
+  const events=new Map<string,(p:unknown,u:string)=>void>(),normal={chatId:id,generationId:'gen',generationType:'normal'}
+  const profile:ImageGenConnectionDTO={id:'local',name:'Local',provider:'custom_openai',model:'test',api_url:'http://localhost:9000/v1',default_parameters:{},metadata:{},has_api_key:false,is_default:true,created_at:1,updated_at:1}
+  const content='<scene><location>Courtyard</location></scene>',row={id:'msg',role:'assistant',content,swipe_id:0,index_in_chat:1}
+  let frontend!:(p:FrontendMessage,uid:string)=>void, textCalls=0
+  const api={permissions:{has:()=>true,onChanged:()=>{}},host:{capabilities:{'chat-lean-messages-v1':1}},frontendCapabilities:{declare:()=>{}},log:{warn:(s:string)=>warn.push(s),info:()=>{}},registerMacro:()=>{},registerInterceptor:()=>()=>{},on:(e:string,h:(p:unknown,u:string)=>void)=>{events.set(e,h);return ()=>{}},storage:{getJson:async()=>null},userStorage:{exists:async(p:string,u:string)=>records.has(`${u}:${p}`),getJson:async(p:string,o:{userId:string})=>records.get(`${o.userId}:${p}`),setJson:async(p:string,x:unknown,o:{userId:string})=>{records.set(`${o.userId}:${p}`,structuredClone(x))}},chats:{get:async(chat:string,u:string)=>chat===id && u===uid?{id}:null,getActive:async()=>({id})},chat:{getMessages:async()=>[row]},imageGen:{getConnection:async()=>profile,generate:async(req:unknown)=>{requests.push(req);return {imageId:'saved'}}},generate:async()=>{textCalls++;throw new Error('Unexpected text generation')},onFrontendMessage:(h:typeof frontend)=>{frontend=h},sendToFrontend:(m:BackendMessage)=>{messages.push(m)}}
+  const wait=async(f:()=>boolean)=>{const max=Date.now()+3500;while(!f() && Date.now()<max) await new Promise(r=>setTimeout(r,10));expect(warn).toEqual([]);expect(f()).toBe(true)}
+  Object.assign(globalThis,{spindle:api})
+  try {
+    await import('../src/backend')
+    frontend({type:'save_settings',settings:{scanMode:'harvest',scanEvery:1}},uid); await wait(()=>records.has(`${uid}:settings.json`))
+    frontend({type:'get_state'},uid);await wait(()=>messages.some(m=>m.type==='state' && m.chatId===id && !!m.studio))
+    const revision=profileBinding(profile).revision,action=(m:Partial<Extract<FrontendMessage,{type:'illustration_control'}>>)=>frontend({type:'illustration_control',chatId:id,action:'pause',...m},uid)
+    action({action:'bind',connectionId:profile.id,revision});await wait(()=>messages.some(m=>m.type==='state' && m.studio?.profile?.id===profile.id));action({action:'interval',every:1});await wait(()=>messages.some(m=>m.type==='state' && m.studio?.every===1));action({action:'enable',connectionId:profile.id,revision,imageId:'',every:1});await wait(()=>messages.some(m=>m.type==='state' && m.studio?.enabled===true))
+    events.get('MESSAGE_SENT')!({chatId:id,message:{...row,is_user:false,content:''}},uid);events.get('GENERATION_STARTED')!({...normal,targetMessageId:row.id,targetSwipeId:0},uid)
+    events.get('MESSAGE_EDITED')!({chatId:id,message:row},uid);events.get('GENERATION_ENDED')!({...normal,messageId:row.id,content},uid);events.get('GENERATION_ENDED')!({...normal,messageId:row.id,content},uid)
+    // Leave the chat before the debounced scan runs. No frontend commands after the switch.
+    events.get('CHAT_SWITCHED')!({chatId:null},uid)
+    await wait(()=>!!(records.get(`${uid}:illustrations/${id}.json`) as {gallery?:{id:string}[]})?.gallery?.some(i=>i.id==='saved'))
+    expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({userId:uid,owner_chat_id:id,prompt:'Setting: Courtyard'});expect(textCalls).toBe(0)
+  } finally {Reflect.deleteProperty(globalThis,'spindle')}
+})

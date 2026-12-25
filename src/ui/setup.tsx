@@ -20,7 +20,7 @@ export function setup(ctx: SpindleFrontendContext) {
   let draft: Partial<Settings> | undefined
   let sent: Partial<Settings> | undefined
   let widget: SpindleFloatWidgetHandle | undefined
-  let imageJob: {chat: string; type: string; prompt: string} | undefined
+  let imageJob: {id:string; chat: string; type: string; prompt: string} | undefined
   const listeners: Array<() => void> = []
   const send = (msg: FrontendMessage) => {
     if (disposed) return false
@@ -64,9 +64,10 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   function runImage(type: 'enhance_prompt'|'generate_image', prompt: string) {
     if (imageJob || !model.chatId || model.chatId !== ctx.getActiveChat().chatId) return
-    imageJob = {chat:model.chatId,type,prompt}; model.pending=type; model.imageError=undefined
+    imageJob = {id:Array.from(crypto.getRandomValues(new Uint32Array(4)),x=>x.toString(16).padStart(8,'0')).join(''),chat:model.chatId,type,prompt}; model.pending=type; model.imageError=undefined
     flushSave()
-    if (!send({type,prompt})) { imageJob=undefined; model.pending=undefined }
+    const studio=model.studio
+    if (!send({type,prompt,requestId:imageJob.id,chatId:imageJob.chat,profileId:studio?.profile?.id,revision:studio?.profile?.revision,imageId:studio?.reference?.id})) { imageJob=undefined; model.pending=undefined }
     queueRender()
   }
   function destroyWidget() {
@@ -86,7 +87,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   function changeChat(chat: string | null) {
     if (chat === activeChat) return
-    activeChat = chat; model.chatId=chat; model.state=null; model.prompt=undefined; model.gallery=readGallery(chat)
+    activeChat = chat; model.chatId=chat; model.state=null; model.studio=undefined; model.prompt=undefined; model.gallery=readGallery(chat)
     model.error=undefined; model.scan=undefined; model.imageError=undefined
     queueRender()
   }
@@ -97,7 +98,7 @@ export function setup(ctx: SpindleFrontendContext) {
       const chat = ctx.getActiveChat().chatId
       changeChat(chat)
       if (msg.hasUser && msg.chatId !== chat) return
-      model.state=msg.state; model.permissions=msg.permissions; model.hasUser=msg.hasUser
+      model.state=msg.state; model.studio=msg.studio; model.permissions=msg.permissions; model.hasUser=msg.hasUser
       if (sent && Object.keys(sent).every(key => {
         const k=key as keyof Settings, actual=msg.settings[k], expected=sent?.[k]
         return typeof expected === 'object' && expected !== null ? Object.entries(expected).every(([p,v]) => (actual as unknown as Record<string,unknown>)?.[p] === v) : actual === expected
@@ -110,7 +111,7 @@ export function setup(ctx: SpindleFrontendContext) {
     else if (msg.type === 'scan_status') { if (msg.status.chatId === model.chatId) model.scan=msg.status }
     else if (msg.type === 'enhanced_prompt' || msg.type === 'image_result') {
       const job = imageJob
-      if (!job || (msg.type === 'enhanced_prompt') !== (job.type === 'enhance_prompt')) return
+      if (!job || msg.requestId !== job.id || (msg.type === 'enhanced_prompt') !== (job.type === 'enhance_prompt')) return
       imageJob=undefined; model.pending=undefined
       if (msg.type === 'enhanced_prompt') {if (job.chat === model.chatId) model.prompt=msg.prompt}
       else if (msg.error || !msg.imageUrl) {if (job.chat === model.chatId) model.imageError=msg.error || 'No image was returned.'}
