@@ -11,7 +11,7 @@ import { SceneView, Bonds, Secrets, Stats, Npcs, Plots, Motives, Ledger, Cyoa } 
 
 export interface Model {
   chatId: string | null; state: TrackerState | null; settings: Settings; permissions: Record<string,boolean>; hasUser?: boolean
-  studio?: IllustrationView; options?: OptionsPayload; scan?: ScanStatus; error?: string; saving: string; gallery: GalleryImage[]; prompt?: string; pending?: string; imageError?: string
+  writerBrief?: string; studio?: IllustrationView; options?: OptionsPayload; scan?: ScanStatus; error?: string; saving: string; gallery: GalleryImage[]; prompt?: string; pending?: string; imageError?: string
 }
 // Call after host activation. If the root is not mounted yet, Overview is its initial view.
 export function showJournalOverview(root: HTMLElement) {
@@ -49,7 +49,7 @@ export function Drawer({ launcher, ctx, model:m, save, send, action, setPrompt, 
     Stats: () => <Stats state={state} settings={m.settings} />, NPCs: () => <Npcs state={state} />, Plots: () => <Plots state={state} settings={m.settings} />,
     Motives: () => <Motives state={state} />, Ledger: () => <Ledger state={state} settings={m.settings} />, CYOA: () => <Cyoa state={state} settings={m.settings} send={send} />,
     Images: () => <Images send={send} studio={m.studio} state={state} settings={m.settings} options={m.options} save={save} prompt={m.prompt ?? scenePrompt(state,m.settings)} setPrompt={setPrompt} gallery={m.gallery} pending={m.pending} error={m.imageError} run={runImage} canEnhance={m.permissions.generation !== false} />,
-    Settings: () => <><div class="lit-card"><Toggle label="Floating journal button" hint="Show in chats on this device. You can also use Extras → Open Li-Tracker journal." value={launcher.enabled} set={launcher.setEnabled} />{launcher.resetPosition && <button type="button" class="lit-btn sm" onClick={launcher.resetPosition}>Reset compass position</button>}</div><SettingsView ctx={ctx} s={m.settings} options={m.options} save={save} action={action} canScan={!!m.chatId && ready && !m.scan?.running} canReset={!!m.chatId && ready && !m.scan?.running} saving={m.saving} /></>,
+    Settings: () => <><div class="lit-card"><Toggle label="Floating journal button" hint="Show in chats on this device. You can also use Extras → Open Li-Tracker journal." value={launcher.enabled} set={launcher.setEnabled} />{launcher.resetPosition && <button type="button" class="lit-btn sm" onClick={launcher.resetPosition}>Reset compass position</button>}</div><SettingsView ctx={ctx} s={m.settings} brief={m.writerBrief ?? ''} options={m.options} save={save} action={action} canScan={!!m.chatId && ready && !m.scan?.running} canReset={!!m.chatId && ready && !m.scan?.running} saving={m.saving} /></>,
   }
   return <div class="lit-scope lit-panel"><header class="lit-header"><div class="lit-title-row"><span class="lit-logo"><Compass /></span><div class="lit-grow"><h1 class="lit-title">Li-Tracker</h1><p class="lit-subtitle">Story field journal</p></div><span role="status" class={`lit-pill ${tone}`}><i class="lit-dot" />{status}</span><Toggle compact disabled={!ready} label="Enable Li-Tracker" value={m.settings.enabled} set={enabled => save({enabled})} /></div>
     <JournalTabs names={tabs} tab={tab} choose={choose} strip={strip}/></header>

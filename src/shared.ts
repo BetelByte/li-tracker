@@ -269,6 +269,8 @@ export interface Settings {
     major: boolean
   }
 
+  /** Select the tracker data supplied to the reply. Does not change the journal or scans. */
+  promptOutput: 'full' | 'brief'
   /** Inject the state block with the interceptor even when the preset has no macro */
   autoInject: boolean
   /** Depth from the end of chat history for auto-injection (0 = before history) */
@@ -306,6 +308,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   spoilerGuard: true,
   cyoa: { enabled: false, style: 'single', count: 3, flavor: 'generic', major: true },
+  promptOutput: 'full',
   autoInject: true,
   injectDepth: 0,
   weatherWidget: false,
@@ -328,8 +331,9 @@ export const DEFAULT_SETTINGS: Settings = {
 export const MACROS = {
   /** "1" when tracking is active for this chat, else "0" — for {{if::{{li_on}}} gates */
   on: 'li_on',
-  /** Full ready-to-inject block (scene + all enabled trackers) */
+  /** Selected reply output: full journal by default, or the writer brief */
   tracker: 'li_tracker',
+  brief: 'li_brief',
   scene: 'li_scene',
   weather: 'li_weather',
   outfits: 'li_outfits',
@@ -410,6 +414,7 @@ export type BackendMessage =
       chatId: string | null
       state: TrackerState | null
       settings: Settings
+      writerBrief: string
       permissions: Record<string, boolean>
       studio?: IllustrationView
       hasUser: boolean
