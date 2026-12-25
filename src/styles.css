@@ -328,13 +328,7 @@
 .lit-avatar.sm { width: 30px; height: 30px; border-radius: 10px; font-size: 12px; }
 .lit-avatar.lg { width: 56px; height: 56px; border-radius: 18px; font-size: var(--lit-t18); }
 
-/* ---------- Spoiler blur ---------- */
-.lit-spoiler { position: relative; border-radius: var(--lit-radius-xs); cursor: pointer; }
-.lit-spoiler > .lit-spoiler-content { filter: blur(7px); user-select: none; transition: filter var(--lit-ease); pointer-events: none; }
-.lit-spoiler[data-revealed='true'] { cursor: auto; }
-.lit-spoiler[data-revealed='true'] > .lit-spoiler-content { filter: none; user-select: auto; pointer-events: auto; }
-.lit-spoiler > .lit-spoiler-veil { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: var(--lit-t12); font-weight: 700; color: var(--lit-amber-ink); background: linear-gradient(90deg, transparent, var(--lit-amber-tint) 50%, transparent); border-radius: inherit; transition: opacity var(--lit-ease); }
-.lit-spoiler[data-revealed='true'] > .lit-spoiler-veil { opacity: 0; pointer-events: none; }
+
 
 /* ---------- Scene journal ---------- */
 .lit-scene-note { background:var(--lit-surface); border:1px solid var(--lit-border); border-inline-start:3px solid var(--lit-accent); border-radius:var(--lit-radius-md); padding:14px; }
@@ -598,13 +592,31 @@
 .lit-seg label span { display:grid; place-items:center; min-height:38px; padding:0 4px; color:var(--lit-muted); border-radius:9px; font-size:13px; cursor:pointer; }
 .lit-seg input:checked + span { background:var(--lit-accent-tint); color:var(--lit-text); font-weight:700; }
 .lit-seg input:focus-visible + span { outline:2px solid var(--lit-accent); }
-/* A single native picker replaces the horizontal strip in narrow drawers. */
-.lit-section-picker { display:none; }
-@container (max-width:740px) {
-  .lit-header .lit-tabs { display:none; }
-  .lit-section-picker { display:flex; gap:10px; align-items:center; padding-bottom:10px; font-size:13px; font-weight:650; color:var(--lit-muted); }
-  .lit-section-picker select { flex:1; min-width:0; width:auto; min-height:44px; font-size:16px; }
-}
+/* The tab strip scrolls independently of the drawer and chat. */
+.lit-tab-bar { display:grid; grid-template-columns:36px minmax(0,1fr) 36px; align-items:center; gap:4px; padding:2px 0 7px; border-bottom:1px solid var(--lit-border); }
+.lit-step-tab { min-height:44px; font-size:24px; color:var(--lit-accent-ink); line-height:1; border-radius:var(--lit-radius-xs); }
+.lit-step-tab:disabled { opacity:.28; }
+.lit-step-tab:hover:not(:disabled) { background:var(--lit-accent-tint); }
+.lit-header .lit-tabs { margin:0; padding:3px; scroll-behavior:auto; overscroll-behavior-x:contain; user-select:none; }
+.lit-header .lit-tab { min-height:44px; }
+.lit-tabs .lit-tab:focus-visible { outline-offset:-2px; }
+.lit-body { touch-action:pan-y pinch-zoom; overscroll-behavior:contain; }
+.lit-body :is(input[type='range'],textarea) { touch-action:auto; }
+.lit-overview-intro { padding:2px 3px 4px; }
+.lit-overview-intro .lit-overline { color:var(--lit-accent-ink); }
+.lit-overview-intro h2 { font-size:var(--lit-t22); }
+.lit-summary { border-inline-start:3px solid var(--lit-accent); padding:10px 14px 14px; }
+.lit-summary header { display:flex; gap:8px; align-items:center; justify-content:space-between; }
+.lit-summary-link { flex:none; min-height:38px; padding:0 4px; font-size:var(--lit-t12); font-weight:650; color:var(--lit-accent-ink); }
+.lit-summary-link:hover { text-decoration:underline; }
+.lit-summary ul { list-style:none; padding:0; margin:0; font-size:var(--lit-t13); }
+.lit-summary li { padding:5px 0; }
+.lit-summary li + li { border-top:1px solid var(--lit-border); }
+.lit-summary li p { color:var(--lit-muted); }
+.lit-summary-weather { display:flex; align-items:center; gap:8px; }
+.lit-summary-weather svg { flex:none; }
+.lit-reveal { display:block; min-height:44px; width:100%; padding:6px 10px; border-radius:var(--lit-radius-xs); text-align:start; background:var(--lit-amber-tint); color:var(--lit-amber-ink); font-size:var(--lit-t13); font-weight:650; }
+
 /* The host places chat_bottom_dock above the live composer, below its drawers.
    Do not reserve dock width or intercept taps beside this button. */
 .lit-launcher-slot { position:absolute; inset-inline-start:max(0px, env(safe-area-inset-left)); bottom:8px; pointer-events:none; }

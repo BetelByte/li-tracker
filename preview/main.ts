@@ -11,6 +11,18 @@ if (!query.has('empty')) {
   state.scene = {location:'The Saltglass Observatory at the Northern Breakwater', datetime:'Seventeenth of Frostwane · 19:42, after the last ferry', weather:'Wind-driven rain; patches of sea fog along the harbor wall', timeOfDay:'evening', weatherKind:'rain'}
   state.outfits = [{id:'mira', character:'Mira Vale', look:'Fieldwear', description:'A rain-darkened expedition coat with brass clasps.'},{id:'ivo', character:'Ivo Ren', look:'Harbor watch uniform', description:'A slate jacket, salt-stained cuffs and leather gloves.'}]
   state.relationships = [{id:'a',from:'Mira Vale',to:'Ivo Ren',stage:'Uneasy allies',mood:'Guarded warmth',tension:'medium',bond:72,trust:61,arousal:28,note:'Ivo lent Mira the tide clock.',history:[41,52,66,72]}]
+  state.secrets = [{id:'r',holder:'Ivo',topic:'The red logbook',detail:'The missing entries are tide readings.',revealed:false,knows:['Ivo'],unaware:['Mira']}]
+  state.stats = [{id:'st',group:'Mira',label:'Stamina',value:8,max:10}]
+  state.personaStats = [{id:'ps',group:'Navigator',label:'Sounding line',value:'Ready'}]
+  state.npcs = [{id:'n',name:'Captain Linn',role:'Pilot',description:'She knows the harbor by sound.',status:'On watch',firstSeen:'At the jetty'}]
+  state.plots = [{id:'p',title:'The drowned bell',detail:'The bell rings below the pier.',unlock:'Find the bronze key.',progress:30,revealed:false}]
+  state.motives = [{id:'m',who:'Mira',wants:'Bring the ferry home',why:'The fog is thickening.',status:'Active'}]
+  state.ledger = {flags:{beacon_lit:true},majorChoices:[{id:'choice',at:Date.now(),choice:'Light the eastern beacon'}],revealedPlots:[]}
+}
+// Show each toggle independently, without changing or deleting the saved snapshot.
+if (query.has('track')) {
+  const active = query.get('track')!.split(',')
+  for (const k of Object.keys(settings.trackers) as (keyof typeof settings.trackers)[]) settings.trackers[k]=active.includes(k)
 }
 const journal = $('#journal'), action = $<HTMLButtonElement>('#action'), extras = $('#extras-toggle'), draft = $('#composer input')
 const keyboard = () => ({visible:document.activeElement === draft})
@@ -43,6 +55,7 @@ const ctx = {
   sendToBackend:(m:FrontendMessage)=>{
     if(m.type==='get_state') snapshot()
     else if(m.type==='save_settings'){settings={...settings,...m.settings};snapshot()}
+    else if(m.type==='update_state'){state={...state,...m.patch};snapshot()}
     else if(m.type==='list_options') push({type:'options',options:{connections:[],imageConnections:[],imageGenAvailable:false}})
     else if(m.type==='illustration_control' && m.chatId===chatId && m.action==='interval' && m.every && m.every>=1 && m.every<=50){studio.every=m.every;snapshot()}
   },
