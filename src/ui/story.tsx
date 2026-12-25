@@ -1,0 +1,72 @@
+import { useId, useState } from 'preact/hooks'
+import type { ComponentChildren } from 'preact'
+import type { FrontendMessage, Relationship, Settings, Stat, TrackerState } from '../shared'
+import { ago, Bar, Budget, Chip, clamp, Empty, Range, Select, Text } from './primitives'
+import { Weather } from './weather'
+
+type Send = (message: FrontendMessage) => boolean
+export function SceneView({ state }: {state: TrackerState}) {
+  const s = state.scene
+  return <>{s.datetime || s.location || s.weather ? <article class="lit-scene" data-tod={s.timeOfDay} data-weather={s.weatherKind}>
+    <div class="lit-scene-visual"><Weather kind={s.weatherKind} size={182} /></div><div class="lit-scene-scrim" />
+    <span class="lit-scene-tod">{s.timeOfDay === 'unknown' ? 'Field observation' : s.timeOfDay} / Field observation</span>
+    <div class="lit-scene-body"><div class="lit-overline">Current scene</div><h2 class="lit-scene-date">{s.location || 'Unknown location'}</h2><div class="lit-scene-rows">{s.datetime && <span class="lit-scene-chip">◷ {s.datetime}</span>}{s.weather && <span class="lit-scene-chip">◈ {s.weather}</span>}</div></div>
+  </article> : <Empty title="No scene yet" hint="Generate a reply or run a scan to record the current scene." />}
+  {state.outfits.length > 0 && <><h2 class="lit-section-title">Wardrobe</h2><div class="lit-story-grid">{state.outfits.map(o => <article key={o.id} class="lit-card lit-col"><div class="lit-row wrap between"><strong>{o.character}</strong><Chip tone="accent">{o.look}</Chip></div><p class="lit-desc">{o.description}</p></article>)}</div></>}</>
+}
+const axes = [['bond', '❤️ Bond', 'rose'], ['trust', '🤝 Trust', 'sky'], ['arousal', '🔥 Arousal', 'ember']] as const
+function Spark({ history }: {history: number[]}) {
+  const id = useId()
+  if (history.length < 2) return null
+  const points = history.map((n, i) => `${i * 80 / (history.length - 1) + 2},${26 - clamp(n) * .24}`).join(' ')
+  return <svg class="lit-spark" viewBox="0 0 84 28" role="img" aria-label={`Bond history: ${history.join(', ')}`}><defs><linearGradient id={id} x1="0" x2="0" y1="0" y2="1"><stop stop-color="var(--lit-accent)" stop-opacity=".35"/><stop offset="1" stop-color="var(--lit-accent)" stop-opacity="0"/></linearGradient></defs><polygon points={`2,28 ${points} 82,28`} fill={`url(#${id})`} /><polyline points={points} fill="none" stroke="var(--lit-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
+}
+function BondCard({ bond: b, save }: {bond: Relationship; save: (v: Relationship) => boolean}) {
+  const [draft, edit] = useState<Relationship | null>(null)
+  const change = (patch: Partial<Relationship>) => edit(old => old ? {...old, ...patch} : old)
+  return <article class="lit-card lit-bond-card"><button type="button" class="lit-bond-summary" aria-expanded={!!draft} onClick={() => edit(draft ? null : b)}><span class="lit-bond-names"><span>{b.from}</span><span class="lit-arrow">→</span><span>{b.to}</span></span><span class="lit-hint">{draft ? 'Close ↑' : 'Edit ↗'}</span></button>
+    <div class="lit-bond-chips"><Chip tone="accent">{b.stage}</Chip><Chip tone="sky">{b.mood}</Chip><Chip tone={b.tension === 'high' ? 'danger' : b.tension === 'medium' ? 'amber' : 'muted'}>{b.tension} tension</Chip></div>
+    <div class="lit-bond-bars">{axes.map(([k, label, tone]) => <div class="lit-bar-row" key={k}><span class="lit-bar-label">{label}</span><Bar label={label} value={b[k]} tone={tone} /><span class="lit-bar-val">{b[k]}</span></div>)}</div>
+    <div class="lit-bond-foot"><p class="lit-bond-note">{b.note}</p><Spark history={b.history} /></div>
+    {draft && <form class="lit-bond-editor" onSubmit={e => { e.preventDefault(); if (save({...draft, history: b.history})) edit(null) }}><div class="lit-bond-grid"><Text label="From" value={draft.from} set={from => change({from})} /><Text label="To" value={draft.to} set={to => change({to})} /><Text label="Stage" value={draft.stage} set={stage => change({stage})} /><Text label="Mood" value={draft.mood} set={mood => change({mood})} /></div><Select label="Tension" value={draft.tension} set={tension => change({tension: tension as Relationship['tension']})} options={[['low','Low'],['medium','Medium'],['high','High']]} />{axes.map(([k,label]) => <Range key={k} label={label} value={draft[k]} set={n => change({[k]: n})} />)}<Text area label="Note" value={draft.note} set={note => change({note})} /><div class="lit-row"><button type="submit" class="lit-btn primary">Save bond</button><button type="button" class="lit-btn ghost" onClick={() => edit(null)}>Cancel</button></div></form>}
+  </article>
+}
+export function Bonds({ state, send }: {state: TrackerState; send: Send}) {
+  return state.relationships.length ? <div class="lit-story-grid">{state.relationships.map(b => <BondCard key={b.id} bond={b} save={v => send({type:'update_state', patch:{relationships: state.relationships.map(r => r.id === v.id ? v : r)}})} />)}</div> : <Empty title="No bonds yet" hint="Relationships appear after a scan finds a connection." />
+}
+function Spoiler({ locked, children }: {locked: boolean; children: ComponentChildren}) {
+  const [open, reveal] = useState(false)
+  return !locked || open ? <div class="lit-desc">{children}</div> : <div class="lit-spoiler"><div class="lit-spoiler-content lit-desc" aria-hidden="true">{children}</div><button type="button" class="lit-spoiler-veil" onClick={() => reveal(true)}>◆ Spoiler — tap to reveal</button></div>
+}
+export function Secrets({ state, settings }: {state: TrackerState; settings: Settings}) {
+  return state.secrets.length ? <div class="lit-story-grid">{state.secrets.map(s => <article key={s.id} class="lit-card lit-col"><div><div class="lit-overline">Held by {s.holder}</div><h2 class="lit-card-title">{s.topic}</h2></div><Spoiler locked={settings.spoilerGuard && !s.revealed}>{s.detail}</Spoiler>{s.knows.length > 0 && <div class="lit-row wrap"><span class="lit-hint">Knows</span>{s.knows.map(n => <Chip key={n} tone="accent">{n}</Chip>)}</div>}{s.unaware.length > 0 && <div class="lit-row wrap"><span class="lit-hint">Unaware</span>{s.unaware.map(n => <Chip key={n} tone="muted">{n}</Chip>)}</div>}</article>)}</div> : <Empty title="No secrets recorded" hint="Unspoken information appears here after a scan finds it." />
+}
+function StatGroup({ list, title }: {list: Stat[]; title: string}) {
+  const groups = new Map<string, Stat[]>()
+  list.forEach(s => { const key = s.group || 'General'; groups.set(key, [...(groups.get(key) ?? []), s]) })
+  return <><h2 class="lit-section-title">{title}</h2>{[...groups].map(([g, stats]) => <article class="lit-card" key={g}><h3 class="lit-overline">{g}</h3>{stats.map(s => <div key={s.id} class="lit-stat-row">{s.icon && <span class="lit-stat-icon" aria-hidden="true">{s.icon}</span>}<div class="lit-stat-main"><div class="lit-stat-label"><span>{s.label}</span><span class="lit-stat-val">{s.value}{typeof s.value === 'number' && !!s.max && ` / ${s.max}`}</span></div>{typeof s.value === 'number' && !!s.max && s.max > 0 && <Bar label={s.label} value={s.value} max={s.max} />}</div></div>)}</article>)}</>
+}
+export function Stats({ state }: {state: TrackerState}) {
+  return state.stats.length || state.personaStats.length ? <>{state.stats.length > 0 && <StatGroup list={state.stats} title="Character stats" />}{state.personaStats.length > 0 && <StatGroup list={state.personaStats} title="Persona stats" />}</> : <Empty title="No stats yet" hint="Character and persona stats will appear here when tracked." />
+}
+export function Npcs({ state }: {state: TrackerState}) {
+  return state.npcs.length ? <div class="lit-story-grid">{state.npcs.map(n => <article class="lit-card lit-npc" key={n.id}><span class="lit-avatar" aria-hidden="true">{n.name.trim().split(/\s+/).slice(0,2).map(p => [...p][0]).join('').toUpperCase()}</span><div class="lit-npc-main"><h2 class="lit-npc-name">{n.name}</h2><div class="lit-row wrap"><span class="lit-hint">{n.role}</span><Chip tone="accent">{n.status}</Chip></div><p class="lit-npc-desc">{n.description}</p>{n.firstSeen && <p class="lit-hint">First seen: {n.firstSeen}</p>}</div></article>)}</div> : <Empty title="No NPCs noted" hint="New supporting characters will appear here." />
+}
+export function Plots({ state, settings }: {state: TrackerState; settings: Settings}) {
+  return state.plots.length ? <div class="lit-story-grid">{state.plots.map(p => <article key={p.id} class="lit-card lit-plot"><div class="lit-ring" role="progressbar" aria-label={p.title} aria-valuenow={clamp(p.progress)}><svg viewBox="0 0 50 50" fill="none" stroke-width="4"><circle cx="25" cy="25" r="22" stroke="var(--lit-border)"/><circle class="lit-ring-fg" cx="25" cy="25" r="22" pathLength="100" stroke="var(--lit-accent)" stroke-linecap="round" stroke-dasharray="100" stroke-dashoffset={100-clamp(p.progress)} /></svg><span class="lit-ring-txt">{p.progress}%</span></div><div class="lit-plot-main"><h2 class="lit-plot-title">{p.title} <Chip tone={p.revealed ? 'accent' : 'amber'}>{p.revealed ? 'Revealed' : 'Hidden'}</Chip></h2><Spoiler locked={settings.spoilerGuard && !p.revealed}><p>{p.detail}</p>{p.unlock && <p class="lit-plot-unlock">Unlock: {p.unlock}</p>}</Spoiler></div></article>)}</div> : <Empty title="No plot threads yet" hint="Long-running mysteries and their unlock conditions appear here." />
+}
+export function Motives({ state }: {state: TrackerState}) {
+  return state.motives.length ? <div class="lit-story-grid">{state.motives.map(m => <article key={m.id} class="lit-card"><div class="lit-row wrap between"><h2 class="lit-card-title">{m.who}</h2><Chip tone="accent">{m.status}</Chip></div><dl class="lit-motive"><dt>Wants</dt><dd>{m.wants}</dd><dt>Why</dt><dd>{m.why}</dd></dl></article>)}</div> : <Empty title="No motives yet" hint="When a character pursues a goal, it appears here." />
+}
+function LastChoice({ state }: {state: TrackerState}) {
+  return <article class="lit-card warn lit-col"><h2 class="lit-overline">◆ Last crossroads choice</h2><p>{state.cyoa.lastMajor || 'No crossroads choice yet.'}</p></article>
+}
+export function Ledger({ state }: {state: TrackerState}) {
+  const {flags, majorChoices, revealedPlots} = state.ledger
+  return <><LastChoice state={state} /><article class="lit-card lit-col"><h2 class="lit-card-title">Story flags</h2><div class="lit-flags">{Object.entries(flags).map(([k,v]) => <span class="lit-flag" key={k}><code>{k}</code>: <strong>{String(v)}</strong></span>)}{!Object.keys(flags).length && <p class="lit-hint">No flags recorded.</p>}</div></article><article class="lit-card lit-col"><h2 class="lit-card-title">Decision timeline</h2>{majorChoices.length ? <div class="lit-timeline">{[...majorChoices].sort((a,b) => b.at-a.at).map(c => <div class="lit-timeline-item" key={c.id}>{c.choice}<time class="lit-timeline-when" dateTime={new Date(c.at).toISOString()}>{ago(c.at)}</time></div>)}</div> : <p class="lit-hint">No major decisions recorded.</p>}</article><article class="lit-card lit-col"><h2 class="lit-card-title">Revealed plots</h2><div class="lit-row wrap">{revealedPlots.map(p => <Chip key={p} tone="accent">{state.plots.find(x => x.id === p)?.title ?? p}</Chip>)}{!revealedPlots.length && <p class="lit-hint">No plots revealed.</p>}</div></article></>
+}
+export function Cyoa({ state, settings, send }: {state: TrackerState; settings: Settings; send: Send}) {
+  const { staged } = state.cyoa
+  const used = staged.reduce((n,p) => n+p.cost,0)
+  return <><article class="lit-card lit-col"><div class="lit-row between"><h2 class="lit-card-title">Choose your path</h2><Chip tone={settings.cyoa.enabled ? 'accent' : 'muted'}>{settings.cyoa.enabled ? 'Enabled' : 'Off'}</Chip></div><p class="lit-desc">Choice cards appear under AI replies that include them. Single choices send immediately; staged actions commit on your next message.</p><div class="lit-row wrap"><Chip>{settings.cyoa.style === 'multi' ? 'Multi-pick' : `${settings.cyoa.count} choices`}</Chip><Chip>{settings.cyoa.flavor}</Chip><Chip tone="amber">{settings.cyoa.major ? 'Crossroads on' : 'Crossroads off'}</Chip></div></article><article class="lit-card lit-col"><div class="lit-row between"><h2 class="lit-card-title">Staged picks</h2><Chip>{Math.max(0,3-used)} / 3 points left</Chip></div><Budget used={used} />{staged.length ? <div class="lit-staged">{staged.map(p => <div key={p.title} class="lit-staged-item"><span class="lit-staged-title">{p.title}</span><Chip tone="sky">{p.cost} pt</Chip><button type="button" class="lit-btn sm ghost" aria-label={`Remove ${p.title}`} onClick={() => send({type:'stage_pick',pick:p,add:false})}>Remove</button></div>)}</div> : <p class="lit-hint">No picks staged. Select an action on a multi-pick card.</p>}</article><LastChoice state={state} /></>
+}

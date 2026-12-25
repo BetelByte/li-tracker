@@ -1,0 +1,25 @@
+{
+  "version": "0.1.0",
+  "name": "Li-Tracker",
+  "identifier": "li_tracker",
+  "author": "BetelByte",
+  "github": "https://github.com/BetelByte/li-tracker",
+  "homepage": "https://github.com/BetelByte/li-tracker",
+  "description": "Story trackers for Lumiverse. Read tags from replies or scan with a side model. View state in the drawer and use it in prompts through macros.",
+  "permissions": [
+    "generation",
+    "interceptor",
+    "chats",
+    "chat_mutation",
+    "characters",
+    "personas",
+    "regex_scripts",
+    "ui_panels",
+    "image_gen",
+    "images"
+  ],
+  "entry_backend": "dist/backend.js",
+  "entry_frontend": "dist/frontend.js",
+  "minimum_lumiverse_version": "1.2.5",
+  "interceptorTimeoutMs": 15000
+}
