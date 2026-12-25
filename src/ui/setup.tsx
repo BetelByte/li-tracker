@@ -1,8 +1,10 @@
 import { render } from 'preact'
 import type { SpindleFrontendContext, SpindleFloatWidgetHandle } from 'lumiverse-spindle-types'
 import css from '../styles.css' with { type: 'text' }
+import dockCss from './chat-dock.css' with { type: 'text' }
+import { mountChatDock } from './chat-dock'
 import { DEFAULT_SETTINGS, type BackendMessage, type FrontendMessage, type Settings } from '../shared'
-import { Drawer, type Model } from './drawer'
+import { Drawer, showJournalOverview, type Model } from './drawer'
 import { WeatherWidget } from './weather'
 import { mountMessages } from './messages'
 import { mountLauncher } from './launcher'
@@ -13,7 +15,8 @@ import { mark, readLocal, writeLocal } from './primitives'
 export function setup(ctx: SpindleFrontendContext) {
   const tab = ctx.ui.registerDrawerTab({id:'li-tracker',title:'Li-Tracker',shortName:'Li-Track',description:'Story state, relationships, choices and images',keywords:['story','bonds','secrets','cyoa','weather','tracker'],iconSvg:mark})
   tab.root.classList.add('lit-tab-root')
-  const removeStyle = ctx.dom.addStyle(css)
+  const removeStyle = ctx.dom.addStyle(css+'\n'+dockCss)
+  const dock = mountChatDock(ctx)
   let activeChat = ctx.getActiveChat().chatId
   const model: Model = {chatId:activeChat,state:null,settings:DEFAULT_SETTINGS,permissions:{},saving:'',gallery:readGallery(activeChat)}
   let disposed = false, queued = false
@@ -28,8 +31,8 @@ export function setup(ctx: SpindleFrontendContext) {
     if (disposed) return false
     try { ctx.sendToBackend(msg); return true } catch { model.error = 'Could not contact the tracker backend.'; queueRender(); return false }
   }
-  const messages = mountMessages(ctx, () => ({chatId: model.chatId, settings:model.settings, staged:model.state?.cyoa.staged ?? [],canSend:!!model.hasUser && model.permissions.generation !== false && !!ctx.composer && (ctx.host?.capabilities['composer-v1'] ?? 0) >= 1}), send)
-  const launcher = mountLauncher(ctx, tab, queueRender)
+  const messages = mountMessages(ctx, () => ({chatId: model.chatId, settings:model.settings, staged:model.state?.cyoa.staged ?? [],canSend:!!model.hasUser && model.permissions.generation !== false && !!ctx.composer && (ctx.host?.capabilities['composer-v1'] ?? 0) >= 1}), send, dock?.choices)
+  const launcher = mountLauncher(ctx, tab, queueRender, dock?.compass, () => showJournalOverview(tab.root))
   function queueRender() {
     if (queued || disposed) return
     queued = true
@@ -145,6 +148,6 @@ export function setup(ctx: SpindleFrontendContext) {
   queueRender(); request()
   return () => {
     disposed=true; clearTimeout(saveTimer); clearTimeout(savedTimer); clearInterval(clock)
-    listeners.forEach(fn => fn()); messages.destroy(); launcher.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
+    listeners.forEach(fn => fn()); messages.destroy(); launcher.destroy(); dock?.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
   }
 }

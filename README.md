@@ -1,4 +1,4 @@
-# Li-Tracker 0.2.0
+# Li-Tracker 0.3.0
 
 Li-Tracker is a Spindle extension for Lumiverse. It tracks the scene, outfits, relationships, secrets, stats, NPCs, plots, motives, and choices. Open the Li-Tracker drawer to view the state, or use `{{li_tracker}}` and other `{{li_*}}` macros in a preset.
 
@@ -15,7 +15,9 @@ Spindle installs locked dependencies, including Preact, and builds both bundles 
 
 ### Open the journal on a phone
 
-In an open chat, tap the compass above the composer. Use **Journal section** to switch from **Scene** to **Images**, **Settings**, or another section. If the compass is missing, dismiss the keyboard or use **Extras → Open Li-Tracker journal**. The **Li-Tracker** drawer tab also opens the same journal. To show or hide the compass on this device, use **Settings → Floating journal button**.
+In a chat, tap the compass or use **Extras → Open Li-Tracker journal** to open **Overview**. It shows only enabled trackers. Tap a tab, or swipe left or right across the journal page to change sections. You can also open the journal from the **Li-Tracker** drawer tab.
+
+Drag the compass to move it without opening the drawer. Its position is saved on this device. To move it back, use **Settings → Reset compass position**, or focus the compass and press **Home**. Dismiss the keyboard if the compass is hidden. To show or hide it on this device, use **Settings → Floating journal button**.
 
 ### Use macros in any Lumiverse preset
 
@@ -41,6 +43,7 @@ Configure a text connection and its model in Lumiverse. In **Li-Tracker → Sett
 
 ## Choice cards and image limits
 
+- When the latest reply has an enabled choice card, tap the floating **Choices** button above the composer to see the same options as the inline card. Tap **Close choices** to collapse it without sending. For a single or Crossroads choice, select the option, then tap **Send choice** in either view. Clear or send an existing draft first.
 - **CYOA is off by default.** When enabled, the extension renders `<cyoa>`, `<cyoa-multi>`, and `<cyoa-major>` tags emitted by the reply model. Instructions in your preset or the `{{li_cyoa}}` macro can request them, but the model may omit them. Multi-pick stages up to 3 points for the next normal reply and needs prompt injection. Single and Crossroads buttons require the host composer API to send. If the composer API is unavailable, type those choices manually. Manual text does not record the Crossroads card selection in the ledger.
 
 ## Image Studio: manual, automatic, and reference images

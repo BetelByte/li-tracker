@@ -25,6 +25,11 @@ if (query.has('track')) {
   for (const k of Object.keys(settings.trackers) as (keyof typeof settings.trackers)[]) settings.trackers[k]=active.includes(k)
 }
 const journal = $('#journal'), action = $<HTMLButtonElement>('#action'), extras = $('#extras-toggle'), draft = $('#composer input')
+// Optional current-turn card for the combined dock and drawer smoke check.
+const choice = query.has('choice'), replyId='preview-reply'
+if (choice) settings.cyoa.enabled=true
+const bubble=$('#stream p'), draftInput=draft as HTMLInputElement
+let sends=0
 const keyboard = () => ({visible:document.activeElement === draft})
 const drawer = () => ({open:!journal.hidden, tabId:'li-tracker'})
 const drawerListeners = new Set<(v:ReturnType<typeof drawer>)=>void>(), keyboardListeners = new Set<()=>void>()
@@ -49,7 +54,12 @@ const ctx = {
     createFloatWidget:()=>{const el=document.createElement('div');el.id='widget';document.body.append(el);return {root:el,destroy:()=>el.remove()}},
     events:{getKeyboardState:keyboard, getDrawerState:drawer, onDrawerChange:(fn:(v:ReturnType<typeof drawer>)=>void)=>{drawerListeners.add(fn);return ()=>drawerListeners.delete(fn)}, onKeyboardChange:(fn:()=>void)=>{keyboardListeners.add(fn);return ()=>keyboardListeners.delete(fn)}},
   },
-  dom:{addStyle:(css:string)=>{const s=document.createElement('style');s.textContent=css;document.head.append(s);return ()=>s.remove()},listMessageElements:()=>[]},
+  dom:{addStyle:(css:string)=>{const s=document.createElement('style');s.textContent=css;document.head.append(s);return ()=>s.remove()},
+    listMessageElements:()=>choice?[{messageId:replyId,element:bubble}]:[],
+    inject:(el:HTMLElement)=>el.appendChild(document.createElement('span')),uninject:(el:HTMLElement)=>el.remove()},
+  host:{capabilities:{'composer-v1':1}},
+  messages:{getLatestMessageId:()=>choice?replyId:null,get:async()=>({id:replyId,chat_id:chatId,is_user:false,content:'<cyoa><choice>Check the tide clock</choice></cyoa>'})},
+  composer:{getState:()=>({mounted:true,chatId,text:draftInput.value}),setText:(s:string)=>{draftInput.value=s},send:async()=>{bubble.dataset.sends=String(++sends);draftInput.value=''}},
   getActiveChat:()=>({chatId}), events:{on:()=>()=>{},emit:()=>{}},
   onBackendMessage:(fn:(v:BackendMessage)=>void)=>{backendListeners.add(fn);return ()=>backendListeners.delete(fn)},
   sendToBackend:(m:FrontendMessage)=>{
