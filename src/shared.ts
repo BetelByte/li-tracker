@@ -412,6 +412,7 @@ export type BackendMessage =
       settings: Settings
       permissions: Record<string, boolean>
       studio?: IllustrationView
+      studioError?: string
       hasUser: boolean
     }
   | { type: 'options'; options: OptionsPayload }

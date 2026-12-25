@@ -25,7 +25,7 @@ type RawMessage={id:string;chat_id?:string;content:string;is_user:boolean;role?:
 type MessageEvent={messageId?:string; chatId?:string; generationType?:string; backgroundSwipe?:boolean; message?:RawMessage}
 function assistantMessage(m:RawMessage) {return !m.is_user && (!m.role || m.role==='assistant') && !m.extra?.is_system && m.extra?.role!=='system' && m.extra?.spindle_role!=='system'}
 type Model={chatId:string|null;settings:Settings;staged:StagedPick[];canSend:boolean}
-export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:FrontendMessage)=>boolean,dock?:HTMLElement) {
+export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:FrontendMessage)=>boolean,dock?:HTMLElement, attachImage?:(root:HTMLElement,id:string)=>()=>void) {
   const entries = new Map<string,Entry>(), reads = new Map<string,symbol>(), tried=new Set<string>()
   const canIntercept=typeof ctx.messages?.registerTagInterceptor==='function'
   let blocked:string|null=null
@@ -161,8 +161,17 @@ export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:F
   const unregister=(ctx.ui as MessagePlacement).registerDomDecorator?.({
     mount:'message_body_after',render(root){
       const key=ctx.dom.getMessageId(root)
-      if(active && key){root.classList.add('lit-msg-slot');placements.set(root,key);refresh()}
-      return ()=>{placements.delete(root);render(null,root)}
+      if(!active || !key) return ()=>{}
+      root.classList.add('lit-msg-slot')
+      // One host registration per owner/mount. Preact owns the cards child;
+      // the image adapter owns its sibling and shares the host slot lifetime.
+      const cards = root.ownerDocument.createElement('div')
+      cards.className='lit-card-slot';root.appendChild(cards)
+      placements.set(cards,key)
+      const imageSlot = attachImage && root.ownerDocument.createElement('div')
+      if (imageSlot) {imageSlot.className='lit-image-slot';root.appendChild(imageSlot)}
+      const detach=imageSlot && attachImage?.(imageSlot,key);refresh()
+      return ()=>{detach?.();imageSlot?.remove();placements.delete(cards);render(null,cards);cards.remove()}
     }
   })
   if(unregister) off.push(unregister)

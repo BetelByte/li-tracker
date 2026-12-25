@@ -1,3 +1,5 @@
+import {h,render} from 'preact'
+import {Gallery} from '../../src/ui/gallery'
 import {mountMessages} from '../../src/ui/messages'
 import {DEFAULT_SETTINGS} from '../../src/shared'
 import css from '../../src/styles.css' with {type:'text'}
@@ -48,7 +50,11 @@ async function test(mode) {
   row(latest)
   const clean=width(), rect=el=>el.getBoundingClientRect(), q=sel=>space.querySelector(sel)
   const header=rect(q('.header')), actions=rect(q('.actions')), font=getComputedStyle(q('.prose')).fontSize
-  const view=mountMessages(ctx,()=>({chatId:'test',settings,staged:[],canSend:true}),()=>false,dock)
+  let imageSlot, disposals=0
+  const view=mountMessages(ctx,()=>({chatId:'test',settings,staged:[],canSend:true}),()=>false,dock,(slot,id)=>{
+    assert(id===latest && slot.matches('.lit-image-slot') && slot.previousElementSibling?.matches('.lit-card-slot'),'image did not receive its own sibling root')
+    imageSlot=slot;return ()=>{disposals++;imageSlot=null}
+  })
   try {
     await next();assert(!q('.lit-msg') && width()===clean,'plain reply changed')
     tag('scene',scene,{isStreaming:true}); await next();assert(!q('.lit-msg'),'card on partial stream')
@@ -70,10 +76,12 @@ async function test(mode) {
       }
       assert(document.documentElement.scrollWidth<=innerWidth && width()===clean,'row or page overflow')
     }
-    checkCards();buttons()[0].click();await next();assert(q('.lit-send-check'),'inline choice is not interactive')
+    const img=imageSlot.appendChild(document.createElement('img'));img.className='lit-inline-image';img.width=1024;img.height=400
+    view.refresh();await next();assert(img.parentElement===imageSlot,'card refresh replaced the image');checkCards();buttons()[0].click();await next();assert(q('.lit-send-check'),'inline choice is not interactive')
     dock.querySelector('.lit-choices-chip').click();await next();assert(dock.querySelector('.lit-send-check'),'tray did not share confirmation')
     row(latest,{anchor:false});await next();assert(!q('.lit-msg') && dock.querySelector('.lit-choice'),'unsafe fallback or missing tray')
-    row(latest);await next();checkCards();assert(q('.lit-send-check'),'lost confirmation on remount')
+    assert(!imageSlot && !img.isConnected && disposals===1,'image placement survived host unmount')
+    row(latest);await next();assert(imageSlot?.isConnected && !imageSlot.childElementCount,'remount did not give images a fresh root');checkCards();assert(q('.lit-send-check'),'lost confirmation on remount')
     listeners.get('MESSAGE_EDITED')({chatId:'test',message:{id:latest,content:prose,is_user:false}});await next()
     assert(!q('.lit-msg') && width()===clean && !dock.querySelector('button'),'stale cards after edit')
     latest='user';row(latest,{user:true});const userWidth=width();tag('scene',scene,{isUser:true});await next()
@@ -82,4 +90,9 @@ async function test(mode) {
 }
 const errors=[]
 for(const mode of modes){try{await test(mode)}catch(e){errors.push(`${mode}: ${e.message}`)}}
+try {
+  const root=document.createElement('div');render(h(Gallery,{error:'Could not load this gallery.'}),root)
+  assert(root.querySelector('[role=alert]')?.textContent==='Could not load this gallery.' && !root.querySelector('[role=status]'),'gallery load failure shown as pending')
+  render(h(Gallery,{images:[]}),root);assert(!root.querySelector('[role=alert]') && root.textContent.includes('No saved images'),'stale gallery error');render(null,root)
+} catch(e){errors.push(e.message)}
 parent.postMessage({results,errors},'*')

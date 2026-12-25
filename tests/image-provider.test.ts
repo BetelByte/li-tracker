@@ -1,7 +1,8 @@
 // @ts-ignore: Bun provides the test runner; production does not depend on Bun types.
 import { expect, test } from 'bun:test'
 import type { ImageGenConnectionDTO, ImageGenRequestDTO, SpindleAPI } from 'lumiverse-spindle-types'
-import { bindingEligibility, dispatchImage, imageChoices, legacyManualParameters, profileBinding, referenceSupport, safeTextParameters } from '../src/backend/image-provider'
+import { DEFAULT_SETTINGS } from '../src/shared'
+import { bindingEligibility, dispatchImage, imageChoices, legacyManualParameters, manualImageParameters, profileBinding, referenceSupport, safeTextParameters } from '../src/backend/image-provider'
 
 const profile = (overrides:Partial<ImageGenConnectionDTO> = {}):ImageGenConnectionDTO => ({
   id:'conn',name:'Studio',provider:'openai',model:'gpt-image-1',api_url:'',default_parameters:{},metadata:{},
@@ -12,7 +13,7 @@ const custom = () => profile({provider:'custom_openai',model:'local/model',api_u
 const asset = (id:string,mime_type='image/jpeg') => ({id,mime_type,original_filename:`${id}.jpg`,url:'never load'})
 function fixture(c = profile()) {
   const calls:string[] = [], requests:ImageGenRequestDTO[] = []
-  const state = {c, bytes:new Uint8Array([0,1,2]), image:asset('chosen') as ReturnType<typeof asset>|null}
+  const state = {c, bytes:new Uint8Array([0xff,0xd8,0xff]), image:asset('chosen') as ReturnType<typeof asset>|null}
   const scope = (uid:string)=>expect(uid).toBe('u')
   const api = {
     permissions:{has:()=>true},
@@ -60,7 +61,7 @@ test('OpenAI edit sends one scoped reference, no filename, chat context, or resu
   await dispatchImage(api,'u','chat',profileBinding(c),'one scene','chosen',()=>{calls.push('guard')})
   expect(calls).toEqual(['profile','image:chosen','bytes:chosen','profile','guard','generate'])
   expect(requests).toEqual([{userId:'u',owner_chat_id:'chat',connection_id:'conn',model:c.model,prompt:'one scene',includeDataUrl:false,
-    parameters:{...safeTextParameters(c),resolvedSourceImages:[{mimeType:'image/jpeg',data:'AAEC'}]}}])
+    parameters:{...safeTextParameters(c),resolvedSourceImages:[{mimeType:'image/jpeg',data:'/9j/'}]}}])
 })
 
 test('list contains only scoped accessible portraits and recent raster choices without reading any bytes',async()=>{
@@ -82,7 +83,7 @@ test('Gemini receives only the explicitly selected inlineData source, not a loca
   const p=profileBinding(c)
   expect(p.origin).toBe('https://generativelanguage.googleapis.com');expect(referenceSupport(p)).toContain('inlineData')
   await dispatchImage(f.api,'u','chat',p,'x','chosen',()=>{})
-  expect(f.requests[0].parameters).toEqual({...safeTextParameters(c),resolvedSourceImages:[{mimeType:'image/jpeg',data:'AAEC'}]})
+  expect(f.requests[0].parameters).toEqual({...safeTextParameters(c),resolvedSourceImages:[{mimeType:'image/jpeg',data:'/9j/'}]})
   expect(bindingEligibility({...c,model:'gemini-private-image'}).binding).toBeNull()
 })
 
@@ -98,6 +99,27 @@ test('clean documented text profiles can bind without enabling a reference or qu
   expect(bindingEligibility(profile({provider:'nanogpt',model:'flux-pro',api_url:'https://proxy.invalid/v1'})).binding).toBeNull()
   const c=profile({provider:'novelai',model:'nai-diffusion-4-5-full'})
   expect(profileBinding({...c,metadata:{novelai:{nonStreaming:true}}}).revision).not.toBe(profileBinding(c).revision)
+})
+
+test('manual OpenAI settings use the effective model and shadow incompatible saved defaults without mutation',()=>{
+  const image=Object.freeze({...DEFAULT_SETTINGS.imageGen, quality:'standard', size:'512x512', count:4})
+  const c=profile({default_parameters:Object.freeze({quality:'hd',size:'512x512',referenceImages:['unused']})})
+  const params=manualImageParameters(c,image)
+  expect({...c.default_parameters,...params}).toMatchObject({quality:'auto',size:'auto',n:1,referenceImages:[],rawRequestOverride:''})
+  expect(manualImageParameters(c,{...image,model:'dall-e-2'})).toMatchObject({quality:'standard',size:'512x512',n:1})
+  expect(manualImageParameters(profile({model:'dall-e-3'}),{...image,model:'gpt-image-1.5',quality:'high'})).toMatchObject({quality:'high',size:'auto'})
+  expect(manualImageParameters(profile({model:''}),image).quality).toBe('auto')
+  expect(manualImageParameters(custom(),image)).toMatchObject({quality:'standard',size:'512x512',n:4})
+})
+
+test('opt-in OpenAI accepts model-specific presets and refuses incompatible profile defaults',()=>{
+  for (const [model,quality,size] of [['gpt-image-1-mini','medium','1536x1024'],['chatgpt-image-latest','auto','auto'],['dall-e-2','standard','256x256'],['dall-e-3','hd','1792x1024']]) {
+    expect(safeTextParameters(profile({model,default_parameters:{quality,size}}))).toMatchObject({quality,size})
+  }
+  for (const [model,default_parameters] of [['gpt-image-1',{quality:'standard'}],['gpt-image-1.5',{size:'1792x1024'}],['dall-e-3',{quality:'medium'}],['dall-e-2',{quality:'hd'}],['dall-e-2',{size:'768x768'}]] as const) {
+    expect(bindingEligibility(profile({model,default_parameters})).binding).toBeNull()
+  }
+  expect(bindingEligibility({...custom(),default_parameters:{seed:0.5}}).binding).toBeNull()
 })
 
 test('legacy manual overrides remove known references and raw payloads but do not modify native workflow nodes',()=>{
@@ -135,6 +157,26 @@ test('refuses inaccessible, mismatched, non-raster, oversized or empty reference
     await expect(dispatchImage(api,'u','chat',profileBinding(state.c),'x','chosen',()=>{})).rejects.toThrow()
     expect(requests).toHaveLength(0)
   }
+})
+
+test('checks original byte signatures against metadata before sending a reference',async()=>{
+  const png = [137,80,78,71,13,10,26,10], webp = [82,73,70,70,0,0,0,0,87,69,66,80]
+  for (const [mime,bytes,accepted] of [
+    ['image/png',png,true], ['image/webp',webp,true], ['image/jpeg',png,false],
+    ['image/png',png.slice(0,7),false], ['image/webp',webp.slice(0,8),false], ['image/jpeg',[60,115,118,103],false],
+  ] as const) {
+    const f=fixture();f.state.image=asset('chosen',mime);f.state.bytes=new Uint8Array(bytes)
+    const run=dispatchImage(f.api,'u','chat',profileBinding(f.state.c),'x','chosen',()=>{})
+    if (accepted) expect((await run).imageId).toBe('saved')
+    else await expect(run).rejects.toThrow('format')
+    expect(f.requests).toHaveLength(accepted ? 1 : 0)
+  }
+})
+
+test('a revoked images permission prevents reference metadata and binary reads',async()=>{
+  const f=fixture();f.api.permissions.has=p=>p !== 'images'
+  await expect(dispatchImage(f.api,'u','chat',profileBinding(f.state.c),'x','chosen',()=>{})).rejects.toThrow('permission')
+  expect(f.calls).toEqual(['profile'])
 })
 
 test('rechecks the scoped profile after asset reads; final synchronous guard can veto either path',async()=>{

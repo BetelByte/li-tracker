@@ -7,7 +7,7 @@ import { connectionFor, generateText, queryState, readTurns, sameHistory, type T
 import { int, loadState, mergeState, obj, settingsPatch, text } from './backend/state'
 import { accountSettings } from './backend/settings-migration'
 import { ChatIllustrator } from './backend/illustrator'
-import { bindingEligibility, referenceSupport, legacyManualParameters } from './backend/image-provider'
+import { bindingEligibility, referenceSupport, manualImageParameters } from './backend/image-provider'
 import { scenePrompt, visualScopeReduced } from './illustrations'
 
 declare const spindle: SpindleAPI
@@ -25,6 +25,7 @@ interface Chat {
   uid: string
   id: string
   studio:ChatIllustrator
+  studioError?:string
   state?: TrackerState
   loading?: Promise<TrackerState>
   values?: ReturnType<typeof macroValues>
@@ -98,8 +99,8 @@ function load(c: Chat): Promise<TrackerState> {
   return c.loading
 }
 function publish(a: Account, session?: string) {
-  const c = a.active ? a.chats.get(a.active) : undefined
-  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,settings:a.settings,studio:c?.studio.view,hasUser:true,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
+  const c = a.active && spindle.permissions.has('chats') ? a.chats.get(a.active) : undefined
+  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,settings:a.settings,studio:c?.studio.view,studioError:c?.studioError,hasUser:true,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
 }
 function mutate(c: Chat, fn:(old:TrackerState) => TrackerState | Promise<TrackerState>): Promise<void> {
   const run = c.writes.then(async () => {
@@ -114,10 +115,15 @@ function mutate(c: Chat, fn:(old:TrackerState) => TrackerState | Promise<Tracker
   c.writes = run.catch(() => {})
   return run
 }
+async function loadPanel(c:Chat) {
+  await load(c) // owner check before loading or publishing the separate gallery
+  try {await c.studio.load();c.studioError=undefined}
+  catch {c.studioError='Could not read this chat’s illustration record. No automatic request can run. Reopen the journal to check again.'}
+}
 async function select(a: Account, id: string | null) {
   const revision = ++a.selection
   a.active = id
-  if (id && spindle.permissions.has('chats')) { const c=getChat(a,id); await Promise.all([load(c),c.studio.load()]) }
+  if (id && spindle.permissions.has('chats')) await loadPanel(getChat(a,id))
   if (a.selection === revision) publish(a)
 }
 async function findActive(a: Account) {
@@ -170,7 +176,6 @@ async function scan(c: Chat) {
     const old = await load(c), turns = (await readTurns(spindle,c.id,s.scanDepth,full)).map(t => ({ ...t }))
     verifyRevision()
     if (!forced && c.lastInput?.full === full && c.lastInput.settingsRevision === cfg && sameHistory(c.lastInput.turns,turns)) {
-      c.studio.discard(counted)
       for (const id of counted) c.turns.delete(id)
       return
     }
@@ -204,8 +209,6 @@ async function scan(c: Chat) {
         scan:{lastAt:success ? Date.now() : current.scan.lastAt,durationMs:Date.now()-startedAt,model,error:lastError,full,messages:turns.length} }
     })
     if (!lastError || harvested) c.scans++
-    if (!forced && !lastError && c.state && c.revision===revision && a.revision===cfg) void c.studio.scanned(c.state,turns,counted).catch(report)
-    else c.studio.discard(counted)
     // Keep a snapshot, not references to mutable host records. Do not cache failed scans.
     if (!lastError) c.lastInput = {turns,full,settingsRevision:cfg}
     for (const id of counted) c.turns.delete(id)
@@ -241,21 +244,20 @@ function isAssistant(raw: unknown) {
   const extra = obj(m.extra)
   return m.role === 'assistant' || (m.role === undefined && m.is_user === false && extra.spindle_role !== 'system' && extra.role !== 'system' && extra.is_system !== true)
 }
-spindle.on('MESSAGE_SENT',handler((payload:unknown,uid) => {
+const messageSent=handler((payload:unknown,uid) => {
   const c = eventChat(payload,uid), m = obj(obj(payload).message)
   if (!c || !scansEnabled(account(c.uid).settings) || !isAssistant(m) || !validId(m.id) || typeof m.content!=='string' || !m.content.trim()) return
   remember(c,m.id)
   if (c.turns.has(m.id)) queue(c)
-}))
+})
 const editEvent = (event:string) => handler((payload:unknown,uid) => {
   const c = eventChat(payload,uid)
   // Ordinary host completion uses updateMessage() on the staged row. ENDED schedules the scan.
+  c?.studio.messageChanged(event,obj(payload))
   if (event==='MESSAGE_EDITED' && c?.studio.staging(obj(obj(payload).message).id)) return
-  c?.studio.invalidate()
   if (!c || !scansEnabled(account(c.uid).settings) || !account(c.uid).settings.scanOnEdit) return
   c.revision++; c.forced = true; queue(c)
 })
-for (const event of ['MESSAGE_EDITED','MESSAGE_SWIPED','SWIPE_EDITED']) spindle.on(event,editEvent(event))
 
 function consume(c: Chat, generation: string) {
   const version = c.offered.get(generation)
@@ -277,7 +279,7 @@ const generationStarted = handler((payload:unknown,uid) => {
 const generationEnded = handler((payload:unknown,uid) => {
   const c = eventChat(payload,uid), p = obj(payload)
   if (!c) return
-  c.studio.end(p)
+  void c.studio.end(p,()=>load(c)).catch(report)
   const settings=account(c.uid).settings
   const generation = text(p.generationId)
   c.starts.delete(generation)
@@ -329,8 +331,12 @@ async function intercept(messages: LlmMessageDTO[], ctx: InterceptorContextDTO) 
     return { messages:[...messages.slice(0,index),{role:'system' as const,content:parts.join('\n\n')},...messages.slice(index)], breakdown:[{messageIndex:index,name:'Li-Tracker'}] }
   } catch (e) { report(e); return messages }
 }
-let generationHooks: (()=>void)[] = [], interceptorHook: (()=>void) | undefined
+let chatHooks:(()=>void)[]=[], generationHooks: (()=>void)[] = [], interceptorHook: (()=>void) | undefined
 function syncHooks() {
+  // 1.3 rejects subscriptions when their permission is absent. Subscribe again on grant.
+  if (spindle.permissions.has('chats')) {
+    if (!chatHooks.length) chatHooks=[spindle.on('MESSAGE_SENT',messageSent),...['MESSAGE_EDITED','MESSAGE_SWIPED','SWIPE_EDITED','MESSAGE_DELETED'].map(event=>spindle.on(event,editEvent(event)))]
+  } else {chatHooks.forEach(fn=>fn());chatHooks=[]}
   if (spindle.permissions.has('generation')) {
     if (!generationHooks.length) generationHooks = [spindle.on('GENERATION_STARTED',generationStarted),spindle.on('GENERATION_ENDED',generationEnded),spindle.on('GENERATION_STOPPED',generationStopped)]
   } else { generationHooks.forEach(fn => fn()); generationHooks = [] }
@@ -341,10 +347,11 @@ syncHooks()
 spindle.permissions.onChanged(({permission,granted}) => {
   void startup.then(async () => {
     syncHooks()
-    if (!granted && ['generation','interceptor','chat_mutation'].includes(permission)) {
+    if (!granted && ['generation','interceptor','chat_mutation','chats','image_gen','images'].includes(permission)) {
       for (const a of accounts.values()) for (const c of a.chats.values()) {
-        c.revision++; c.studio.invalidate()
-        if (permission !== 'chat_mutation') { c.offered.clear(); c.starts.clear() }
+        c.studio.invalidate()
+        if (!['images','image_gen'].includes(permission)) c.revision++
+        if (permission==='generation' || permission==='interceptor') { c.offered.clear(); c.starts.clear() }
       }
     }
     for (const a of accounts.values()) {
@@ -399,7 +406,7 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   await findActive(a)
   const c = a.active ? getChat(a,a.active) : undefined
   if (message.type === 'get_state') {
-    if (c && spindle.permissions.has('chats')) await Promise.all([load(c),c.studio.load()])
+    if (c && spindle.permissions.has('chats')) await loadPanel(c)
     publish(a,session); return
   }
   if (message.type === 'illustration_control') {
@@ -426,16 +433,17 @@ async function frontend(payload: unknown, uid: string, session?: string) {
         : prompt
       checkScope()
       let result
-      if (message.imageId) result=await c.studio.manual(imagePrompt,message.profileId || '',message.revision || '',message.imageId)
+      if (message.imageId) result=await c.studio.manual(imagePrompt,message.profileId || '',message.revision || '',message.imageId,()=>{checkScope();if (a.active!==c.id) throw new Error('The active chat changed.')})
       else {
         const conn=image.connectionId ? await spindle.imageGen.getConnection(image.connectionId,uid) : (await spindle.imageGen.listConnections(uid)).find(x=>x.is_default)
         if (!conn) throw new Error('Select an available image connection.')
         if (a.active!==c.id || c.studio.view?.reference) throw new Error('The active chat or reference changed.')
         checkScope()
-        result=await spindle.imageGen.generate({prompt:imagePrompt,connection_id:conn.id,model:image.model || undefined,userId:uid,owner_chat_id:c.id,includeDataUrl:false,parameters:{...legacyManualParameters(conn),size:image.size,quality:image.quality,style:image.style,n:image.count}})
+        result=await spindle.imageGen.generate({prompt:imagePrompt,connection_id:conn.id,model:image.model || undefined,userId:uid,owner_chat_id:c.id,includeDataUrl:false,parameters:manualImageParameters(conn,image)})
       }
-      if (result.imageId) await c.studio.saveManual(result.imageId,imagePrompt)
-      send(uid,{type:'image_result',requestId,imageId:result.imageId ?? null,imageUrl:result.imageUrl ?? result.imageDataUrl ?? null,error:result.imageUrl || result.imageId || result.imageDataUrl ? null : 'No image was returned.'},session)
+      if (!validId(result.imageId)) throw new Error('The host did not save an image.')
+      await c.studio.saveManual(result.imageId,imagePrompt)
+      send(uid,{type:'image_result',requestId,imageId:result.imageId,imageUrl:`/api/v1/image-gen/results/${result.imageId}`,error:null},session)
     } catch { send(uid,{type:'image_result',requestId,imageId:null,imageUrl:null,error:'Image not saved. Check the current chat, profile, model, reference and permissions. The request was not retried.'},session) }
     return
   }
@@ -444,7 +452,7 @@ async function frontend(payload: unknown, uid: string, session?: string) {
     case 'rescan':
       if (!settings.enabled) throw new Error('Enable Li-Tracker before scanning.')
       if (!scansEnabled(settings)) break
-      c.studio.invalidate(); c.forced = true; c.full ||= message.full !== false; queue(c,0); break
+      c.forced = true; c.full ||= message.full !== false; queue(c,0); break
     case 'reset_state':
       await c.studio.control({type:'illustration_control',chatId:c.id,action:'pause'}); c.revision++; c.stagedVersion++; c.turns.clear(); c.lastInput = undefined; c.scans = 0; c.forced = false; c.full = false
       clearTimeout(c.timer); c.timer = undefined
