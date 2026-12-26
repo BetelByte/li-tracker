@@ -1,4 +1,5 @@
 import type { ImageDTO, ImageGenConnectionDTO, ImageGenResultDTO, SpindleAPI } from 'lumiverse-spindle-types'
+import type { ImageGenSettings } from '../shared'
 import type { ImageAssetChoice, ImageProfileBinding } from '../illustrations'
 
 // Lumiverse v1.3.0 runs Bun >=1.5.0. worker-runtime-sandbox leaves CryptoHasher and Buffer available.
@@ -50,6 +51,14 @@ const enums: Record<string, readonly string[]> = {
   sampler:['k_euler_ancestral','k_euler','k_dpmpp_2m','k_dpmpp_2s_ancestral','k_dpmpp_sde','ddim_v3'], mode:['txt2img'],
 }
 const openaiKnobs = new Set(['size','quality','style','background','moderation','outputFormat','inputFidelity'])
+// Lumiverse 1.3 openai.ts forwards non-auto size and quality without checking
+// the model family. Use its documented presets on known OpenAI model families.
+function openAiPresets(model:string) {
+  if (/^(gpt-image|chatgpt-image)/i.test(model)) return { quality:['auto','low','medium','high'], size:['auto','1024x1024','1024x1536','1536x1024'] }
+  if (model === 'dall-e-3') return { quality:['auto','standard','hd'], size:['auto','1024x1024','1792x1024','1024x1792'] }
+  if (model === 'dall-e-2') return { quality:['auto','standard'], size:['auto','256x256','512x512','1024x1024'] }
+  return null
+}
 const customKnobs = new Set(['size','steps','seed'])
 const numeric = new Set(['steps','seed','width','height','strength','guidance','guidanceScale','numInferenceSteps','cfg','cfgScale','CFGScale','contrast'])
 // Some remote generators have multi-image defaults if the count is omitted.
@@ -71,6 +80,11 @@ export function safeTextParameters(c:ImageGenConnectionDTO):Record<string,unknow
     if (['rawRequestOverride','negativePrompt','negative_prompt','init_images'].includes(key) && v === '') continue
     if (single.has(key) && v === 1) continue
     if (c.provider === 'openai' && !openaiKnobs.has(key) || c.provider === 'custom_openai' && !customKnobs.has(key)) return unsafe()
+    if (c.provider === 'openai' && (key === 'quality' || key === 'size')) {
+      if (typeof v !== 'string' || !openAiPresets(c.model)?.[key].includes(v)) throw new Error(`Use a supported ${key} for this OpenAI model.`)
+      continue
+    }
+    if (c.provider === 'custom_openai' && key === 'seed' && !Number.isSafeInteger(v)) return unsafe()
     if (Object.hasOwn(enums,key) && typeof v === 'string' && enums[key].includes(v)) continue
     if ((key === 'size' || key === 'resolution') && typeof v === 'string' && (v === 'auto' || /^\d{2,4}x\d{2,4}$/.test(v))) continue
     if (numeric.has(key) && typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= Number.MAX_SAFE_INTEGER && (key !== 'steps' || Number.isInteger(v) && v >= 1 && v <= 100)) continue
@@ -90,6 +104,20 @@ export function legacyManualParameters(c:ImageGenConnectionDTO):Record<string,un
     ...(c.provider === 'sdapi' ? {init_images:'',mode:'txt2img'} : {}),
     ...(c.provider === 'novelai' ? {characterTags:[]} : {}),
   }
+}
+
+/** Assemble request-local settings for manual generation without a selected reference. */
+export function manualImageParameters(c:ImageGenConnectionDTO, image:ImageGenSettings):Record<string,unknown> {
+  const parameters = { ...legacyManualParameters(c), size:image.size, quality:image.quality, style:image.style, n:image.count }
+  if (c.provider === 'openai') {
+    parameters.n = 1 // OpenAIImageProvider.buildCommonBody always requests one output.
+    const presets = openAiPresets(image.model || c.model || 'gpt-image-1')
+    // Explicit 'auto' shadows incompatible saved defaults in the host's shallow merge.
+    // The adapter then omits this field from the wire request.
+    if (presets && !presets.quality.includes(parameters.quality)) parameters.quality = 'auto'
+    if (presets && !presets.size.includes(parameters.size)) parameters.size = 'auto'
+  }
+  return parameters
 }
 
 function route(c:ImageGenConnectionDTO):URL {
@@ -128,6 +156,15 @@ export function referenceSupport(p:ImageProfileBinding):string|null {
   return p.provider === 'openai' && edits.has(p.model) ? 'OpenAI image edit' : null
 }
 
+// ImageDTO.mime_type is stored metadata. Check the original's signature before attaching it;
+// this is a format check, not a full image decode.
+function matchesRasterSignature(bytes:Uint8Array, mime:string):boolean {
+  const at = (offset:number, signature:readonly number[]) => signature.every((v,i)=>bytes[offset+i] === v)
+  if (mime === 'image/jpeg') return at(0,[0xff,0xd8,0xff])
+  if (mime === 'image/png') return at(0,[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a])
+  return mime === 'image/webp' && at(0,[0x52,0x49,0x46,0x46]) && at(8,[0x57,0x45,0x42,0x50])
+}
+
 function localImage(v:ImageDTO|null, id:string) { return v?.id === id && validId(id) && mimeTypes.has(v.mime_type) }
 
 export async function imageChoices(api:SpindleAPI, uid:string, chatId:string):Promise<ImageAssetChoice[]> {
@@ -163,10 +200,12 @@ export async function dispatchImage(api:SpindleAPI, uid:string, chatId:string, p
   let source: {data:string;mimeType:string}|undefined
   if (imageId !== null) {
     if (!validId(imageId) || !referenceSupport(profile)) throw new Error('This selection has no supported image edit path.')
+    if (!api.permissions.has('images')) throw new Error('Grant images permission to send a reference.')
     const image = await api.images.get(imageId,uid)
     if (!image || !localImage(image,imageId)) throw new Error('Selected local PNG, JPEG or WebP is unavailable.')
     const bytes = await api.images.readBinary(imageId,uid)
     if (!(bytes instanceof Uint8Array) || !bytes.byteLength || bytes.byteLength > maxReferenceBytes) throw new Error('Reference must contain 1 byte to 8 MiB.')
+    if (!matchesRasterSignature(bytes,image.mime_type)) throw new Error('Reference bytes do not match the selected image format.')
     source = {data:Buffer.from(bytes).toString('base64'),mimeType:image.mime_type}
     c = await checkProfile()
   }

@@ -1,6 +1,6 @@
 {
   "name": "li-tracker",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Story trackers, CYOA cards and image tools for Lumiverse (Spindle extension).",
   "type": "module",

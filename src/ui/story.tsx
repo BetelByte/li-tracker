@@ -1,7 +1,7 @@
 import { useId, useState } from 'preact/hooks'
 import type { ComponentChildren } from 'preact'
 import type { FrontendMessage, Relationship, Settings, Stat, TrackerState } from '../shared'
-import { ago, Bar, Budget, Chip, clamp, Empty, Range, Select, Text } from './primitives'
+import { ago, Bar, Budget, Chip, clamp, Empty } from './primitives'
 import { Weather } from './weather'
 
 type Send = (message: FrontendMessage) => boolean
@@ -24,18 +24,15 @@ function Spark({ history }: {history: number[]}) {
   const points = history.map((n, i) => `${i * 80 / (history.length - 1) + 2},${26 - clamp(n) * .24}`).join(' ')
   return <svg class="lit-spark" viewBox="0 0 84 28" role="img" aria-label={`Bond history: ${history.join(', ')}`}><defs><linearGradient id={id} x1="0" x2="0" y1="0" y2="1"><stop stop-color="var(--lit-accent)" stop-opacity=".35"/><stop offset="1" stop-color="var(--lit-accent)" stop-opacity="0"/></linearGradient></defs><polygon points={`2,28 ${points} 82,28`} fill={`url(#${id})`} /><polyline points={points} fill="none" stroke="var(--lit-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>
 }
-function BondCard({ bond: b, save }: {bond: Relationship; save: (v: Relationship) => boolean}) {
-  const [draft, edit] = useState<Relationship | null>(null)
-  const change = (patch: Partial<Relationship>) => edit(old => old ? {...old, ...patch} : old)
-  return <article class="lit-card lit-bond-card"><button type="button" class="lit-bond-summary" aria-expanded={!!draft} onClick={() => edit(draft ? null : b)}><span class="lit-bond-names"><span>{b.from}</span><span class="lit-arrow">→</span><span>{b.to}</span></span><span class="lit-hint">{draft ? 'Close ↑' : 'Edit ↗'}</span></button>
+function BondCard({ bond: b }: {bond: Relationship}) {
+  return <article class="lit-card lit-bond-card"><h2 class="lit-bond-summary lit-card-title"><span class="lit-bond-names"><span>{b.from}</span><span class="lit-arrow">→</span><span>{b.to}</span></span></h2>
     <div class="lit-bond-chips"><Chip tone="accent">{b.stage}</Chip><Chip tone="sky">{b.mood}</Chip><Chip tone={b.tension === 'high' ? 'danger' : b.tension === 'medium' ? 'amber' : 'muted'}>{b.tension} tension</Chip></div>
     <div class="lit-bond-bars">{axes.map(([k, label, tone]) => <div class="lit-bar-row" key={k}><span class="lit-bar-label">{label}</span><Bar label={label} value={b[k]} tone={tone} /><span class="lit-bar-val">{b[k]}</span></div>)}</div>
     <div class="lit-bond-foot"><p class="lit-bond-note">{b.note}</p><Spark history={b.history} /></div>
-    {draft && <form class="lit-bond-editor" onSubmit={e => { e.preventDefault(); if (save({...draft, history: b.history})) edit(null) }}><div class="lit-bond-grid"><Text label="From" value={draft.from} set={from => change({from})} /><Text label="To" value={draft.to} set={to => change({to})} /><Text label="Stage" value={draft.stage} set={stage => change({stage})} /><Text label="Mood" value={draft.mood} set={mood => change({mood})} /></div><Select label="Tension" value={draft.tension} set={tension => change({tension: tension as Relationship['tension']})} options={[['low','Low'],['medium','Medium'],['high','High']]} />{axes.map(([k,label]) => <Range key={k} label={label} value={draft[k]} set={n => change({[k]: n})} />)}<Text area label="Note" value={draft.note} set={note => change({note})} /><div class="lit-row"><button type="submit" class="lit-btn primary">Save bond</button><button type="button" class="lit-btn ghost" onClick={() => edit(null)}>Cancel</button></div></form>}
   </article>
 }
-export function Bonds({ state, send }: {state: TrackerState; send: Send}) {
-  return state.relationships.length ? <div class="lit-story-grid">{state.relationships.map(b => <BondCard key={b.id} bond={b} save={v => send({type:'update_state', patch:{relationships: state.relationships.map(r => r.id === v.id ? v : r)}})} />)}</div> : <Empty title="No bonds yet" hint="Relationships appear after a scan finds a connection." />
+export function Bonds({ state }: {state: TrackerState}) {
+  return state.relationships.length ? <div class="lit-story-grid">{state.relationships.map(b => <BondCard key={b.id} bond={b} />)}</div> : <Empty title="No bonds yet" hint="Relationships appear after a scan finds a connection." />
 }
 /** Do not put hidden text into the DOM, including progress labels and titles. */
 export function Spoiler({ locked, label, children }: {locked:boolean; label:string; children:ComponentChildren}) {
@@ -75,7 +72,7 @@ function LastChoice({ state }: {state: TrackerState}) {
 export function visibleLedgerPlots(state:TrackerState, guard:boolean) {
   return state.ledger.revealedPlots.flatMap(id=>{
     const plot = state.plots.find(p=>p.id === id)
-    return guard && plot && !plot.revealed ? [] : [plot?.title ?? id]
+    return guard && !plot?.revealed ? [] : [plot?.title ?? id]
   })
 }
 export function Ledger({ state, settings }: {state: TrackerState; settings:Settings}) {

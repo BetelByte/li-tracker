@@ -1,6 +1,8 @@
 import { CYOA_TAGS, MACROS, type MacroName, type Settings, type TrackerState } from '../shared'
 
 import { storySections, scansEnabled } from './sections'
+import { writerBrief } from './brief'
+import { visibleRevealLinks } from './correction-rules'
 
 export const TRACKER_SENTINEL = 'LI-TRACKER STATE'
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -35,14 +37,22 @@ export function cyoaInstructions(settings: Settings): string {
   return base.join('\n\n')
 }
 
-export function macroValues(state: TrackerState | null, settings: Settings): Record<MacroName,string> {
+export function macroValues(state: TrackerState | null, settings: Settings, hasInput = true): Record<MacroName,string> {
   const out = Object.fromEntries(Object.values(MACROS).map(name => [name, ''])) as Record<MacroName,string>
   out.li_on = '0'
   if (!state || !settings.enabled) return out
+  out.li_cyoa = cyoaInstructions(settings)
+  if (!hasInput) return out
   const t = settings.trackers, s = state
   out.li_on = '1'
   out.li_ready = s.scan.lastAt ? '1' : '0'
-  out.li_cyoa = cyoaInstructions(settings)
+  out.li_brief = writerBrief(s, settings)
+  if (settings.promptOutput === 'brief') {
+    // Legacy compact presets call individual macros, including secrets and ledger.
+    // Do not export the raw state or detail fields through this alternative path.
+    out.li_tracker = out.li_brief
+    return out
+  }
   if (t.scene) out.li_scene = section('Scene', [s.scene.datetime, s.scene.location, s.scene.timeOfDay === 'unknown' ? '' : s.scene.timeOfDay].filter(Boolean))
   if (t.weather && s.scene.weather) out.li_weather = section('Weather', [s.scene.weather])
   if (t.outfits) out.li_outfits = section('Outfits', s.outfits.map(o => `${o.character}${o.look ? ` (${o.look})` : ''}: ${o.description}`))
@@ -54,11 +64,12 @@ export function macroValues(state: TrackerState | null, settings: Settings): Rec
   if (t.npcs) out.li_npcs = section('NPCs', s.npcs.map(p => `${p.name}: ${[p.role,p.status,p.description].filter(Boolean).join('; ')}`))
   if (t.plots) out.li_plots = section('Plots', s.plots.map(p => `${p.title} (${p.revealed ? 'revealed' : `hidden, ${p.progress}%; unlock: ${p.unlock}`}) — ${p.detail}`))
   if (t.motives) out.li_motives = section('Motives', s.motives.map(p => `${p.who} wants ${p.wants}${p.why ? ` because ${p.why}` : ''}${p.status ? ` (${p.status})` : ''}`))
+  const reveals = t.plots && t.ledger ? visibleRevealLinks(s,s.ledger.revealedPlots) : []
   if (t.ledger) out.li_ledger = section('Ledger', [
     ...Object.entries(s.ledger.flags).map(([k,v]) => `${k}: ${v}`),
     `Last crossroads choice: ${s.cyoa.lastMajor ?? s.ledger.majorChoices.at(-1)?.choice ?? 'none yet'}`,
     ...(s.ledger.majorChoices.length ? ['Major choices:', ...s.ledger.majorChoices.map(p => p.choice)] : []),
-    ...(t.plots && s.ledger.revealedPlots.length ? [`Revealed plots: ${s.ledger.revealedPlots.join(', ')}`] : []),
+    ...(reveals.length ? [`Revealed plots: ${reveals.join(', ')}`] : []),
   ])
   if (!scansEnabled(settings)) return out
   out.li_tracker = [`${TRACKER_SENTINEL} — canon; stay consistent, never narrate this in the reply`, ...[

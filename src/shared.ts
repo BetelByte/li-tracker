@@ -13,6 +13,7 @@
 /* Tracker state                                                       */
 /* ------------------------------------------------------------------ */
 
+import type { CorrectionCommand, CorrectionRule } from './corrections'
 import type { ImageProfileBinding, IllustrationView, IllustrationControl } from './illustrations'
 
 export const STATE_VERSION = 1 as const
@@ -156,6 +157,8 @@ export interface TrackerState {
   updatedAt: number
   /** chat message count at the time of the last scan */
   messageCount: number
+  /** User corrections apply only to this extension-owned chat record. Not model input. */
+  corrections?: CorrectionRule[]
   scan: ScanInfo
   scene: Scene
   outfits: Outfit[]
@@ -230,6 +233,8 @@ export interface ImageGenSettings {
   enhancePrompt: boolean
 }
 
+export const SCAN_TIMEOUT_SECONDS = { min:15, max:900, default:90 } as const
+
 export interface Settings {
   /** Master switch. Off = no scans, macros return "", no injection. */
   enabled: boolean
@@ -250,6 +255,8 @@ export interface Settings {
   scanOnEdit: boolean
   /** Full re-read every N scans (0 = never, incremental only) */
   fullRescanEvery: number
+  /** Elapsed time per side-model scan request, including streamed output */
+  scanTimeoutSeconds: number
   /** Soft token budget for the chat context sent to the side LLM */
   tokenBudget: number
   /** Debug logging to the server console */
@@ -269,6 +276,8 @@ export interface Settings {
     major: boolean
   }
 
+  /** Select the tracker data supplied to the reply. Does not change the journal or scans. */
+  promptOutput: 'full' | 'brief'
   /** Inject the state block with the interceptor even when the preset has no macro */
   autoInject: boolean
   /** Depth from the end of chat history for auto-injection (0 = before history) */
@@ -289,6 +298,7 @@ export const DEFAULT_SETTINGS: Settings = {
   scanEvery: 1,
   scanOnEdit: true,
   fullRescanEvery: 10,
+  scanTimeoutSeconds: SCAN_TIMEOUT_SECONDS.default,
   tokenBudget: 6000,
   debug: false,
   trackers: {
@@ -306,6 +316,7 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   spoilerGuard: true,
   cyoa: { enabled: false, style: 'single', count: 3, flavor: 'generic', major: true },
+  promptOutput: 'full',
   autoInject: true,
   injectDepth: 0,
   weatherWidget: false,
@@ -328,8 +339,9 @@ export const DEFAULT_SETTINGS: Settings = {
 export const MACROS = {
   /** "1" when tracking is active for this chat, else "0" — for {{if::{{li_on}}} gates */
   on: 'li_on',
-  /** Full ready-to-inject block (scene + all enabled trackers) */
+  /** Selected reply output: full journal by default, or the writer brief */
   tracker: 'li_tracker',
+  brief: 'li_brief',
   scene: 'li_scene',
   weather: 'li_weather',
   outfits: 'li_outfits',
@@ -387,32 +399,64 @@ export interface OptionsPayload {
 export interface ScanStatus {
   chatId: string
   running: boolean
-  phase: 'idle' | 'reading' | 'harvesting' | 'querying' | 'merging' | 'saving'
+  phase: 'idle' | 'queued' | 'reading' | 'harvesting' | 'preparing' | 'querying' | 'merging' | 'saving'
+  /** Optional for compatibility with status from an older backend. */
+  runtimeId?: string
+  seq?: number
+  jobId?: string
+  outcome?: 'completed' | 'stopped' | 'timeout' | 'error' | 'superseded'
+  full?: boolean
+  batch?: number
+  /** Query status only. These fields never contain provider output or identifiers. */
+  modelRoute?: 'rawStream' | 'quietStream' | 'raw' | 'quiet'
+  answerStarted?: boolean
   startedAt: number
   lastError: string | null
 }
 
+/** A transient snapshot for one open viewer. Never include it in state or scan_status. */
+export interface ScanPreviewMessage {
+  type: 'scan_preview'
+  chatId: string
+  jobId: string
+  watchId: string
+  seq: number
+  batch: number
+  mode: 'waiting' | 'stream' | 'buffered'
+  text: string
+  truncated: boolean
+}
+
 export type FrontendMessage =
+  | { type: 'scan_preview_watch'; chatId:string; jobId:string; watchId:string; open:boolean }
   | { type: 'get_state' }
   | { type: 'save_settings'; settings: Partial<Settings> }
-  | { type: 'rescan'; full?: boolean }
+  | { type: 'rescan'; chatId?: string; full?: boolean; retryJobId?: string }
+  | { type: 'stop_scan'; chatId: string; jobId: string }
   | { type: 'reset_state' }
-  | { type: 'update_state'; patch: Partial<TrackerState> }
+  | CorrectionCommand
   | { type: 'stage_pick'; pick: StagedPick; add: boolean }
   | { type: 'record_major'; choice: string; messageId?: string }
   | { type: 'list_options' }
   | IllustrationControl
   | { type: 'generate_image'|'enhance_prompt'; chatId:string; requestId:string; prompt:string; profileId?:string; revision?:string; imageId?:string }
 
+export type CorrectionResult = { type: 'correction_result'; chatId: string; requestId: string; error: string | null }
 export type BackendMessage =
+  | ScanPreviewMessage
+  | CorrectionResult
   | {
       type: 'state'
       chatId: string | null
       state: TrackerState | null
       settings: Settings
+      writerBrief: string
       permissions: Record<string, boolean>
       studio?: IllustrationView
+      studioError?: string
       hasUser: boolean
+      waitingForFirstMessage?: boolean
+      scanStatus?: ScanStatus | null
     }
   | { type: 'options'; options: OptionsPayload }
   | { type: 'scan_status'; status: ScanStatus }
