@@ -9,8 +9,8 @@ window.addEventListener('unhandledrejection', e => report(e.reason));
 const commands = [], replies = [], calls = [], writes = [], records = new Map();
 const noop = () => {}, subscribe = () => noop;
 let backend, frontend;
-const rows = ['user', 'assistant'].map((role, i) => ({id:'row-'+i, chat_id:chat, index_in_chat:i, role,
-  is_user:i===0, name:i ? 'Guide' : 'Player', content:'Synthetic line '+i, swipe_id:0, extra:{}}));
+const rows = ['user', 'assistant', 'user', 'assistant'].map((role, i) => ({id:'row-'+i, chat_id:chat, index_in_chat:i, role,
+  is_user:role==='user', name:role==='user' ? 'Player' : 'Guide', content:'Synthetic line '+i, swipe_id:0, extra:{}}));
 window.spindle = {
   onFrontendMessage: fn => { backend = fn }, sendToFrontend: (m, uid, opts) => {
     if (uid !== owner || (opts && opts.frontendSessionId !== session)) throw Error('Wrong recipient');
@@ -22,8 +22,10 @@ window.spindle = {
     setJson:async(path,value)=>{writes.push(path); records.set(path,structuredClone(value))}},
   chats:{getActive:async()=>({id:chat}),get:async(id,uid)=>id===chat && uid===owner ? {id} : null},
   chat:{getMessages:async()=>structuredClone(rows)}, connections:{list:async()=>[{id:'fake',name:'Test',model:'dummy'}]},
-  // Deliberately ignore abort. Resolve each call only when the test releases it.
-  generate:{quiet:({signal})=>new Promise(resolve=>calls.push({signal,release:location=>resolve({content:JSON.stringify({scene:{location}})})}))},
+  // Two fixture turns fit per batch. Hold the same provider at each observable boundary.
+  tokens:{countMessages:async ([{content}])=>({total_tokens:JSON.parse(content).selectedHistory.length>2 ? 10000 : 50})},
+  generate:{quiet:({signal,messages})=>new Promise(resolve=>calls.push({signal,history:JSON.parse(messages[1].content).selectedHistory,
+    release:location=>resolve({content:JSON.stringify({scene:{location}})})}))},
 };
 const frontendContext = {
   ui:{registerDrawerTab:()=>({root:document.querySelector('#drawer'),onActivate:subscribe,destroy:noop})},
@@ -53,15 +55,15 @@ async function check() {
   const status = () => replies.findLast(m=>m.type==='scan_status')?.status;
   const visible = () => document.querySelector('.lit-scan-copy [role=status]')?.textContent;
   await wait(()=>replies.some(m=>m.type==='state' && m.waitingForFirstMessage===false),'armed snapshot');
-  await click('Settings'); await click('Rescan now');
+  await click('Settings'); await click('Rescan recent messages');
   await wait(()=>calls.length===1 && visible()==='Waiting for model','query in journal');
-  const first=status(); assert(first.phase==='querying' && first.jobId, 'Missing first job');
+  const first=status(); assert(first.phase==='querying' && first.jobId && first.full===false, 'Expected a recent scan');
   await click('Stop scan');
   await wait(()=>status()?.outcome==='stopped' && visible()==='Scan stopped','stopped confirmation');
   assert(status().jobId===first.jobId && !status().running && calls[0].signal.aborted,'Wrong stopped job');
   await click('Retry scan');
   await wait(()=>calls.length===2 && visible()==='Waiting for model','retry query');
-  const retry=status(); assert(retry.jobId && retry.jobId!==first.jobId,'Retry reused job');
+  const retry=status(); assert(retry.jobId && retry.jobId!==first.jobId && retry.full===false,'Wrong retry scope or job');
   calls[1].release('Retry location');
   await wait(()=>status()?.outcome==='completed','retry completion');
   const done=status(); assert(done.jobId===retry.jobId,'Wrong completed job');
@@ -76,7 +78,17 @@ async function check() {
   const path='chats/'+chat+'.json';
   assert(writes.filter(p=>p===path).length===1 && records.get(path).scene.location==='Retry location','Late save');
   assert(status()===done && journal().includes('Retry location') && !journal().includes('Old location') && calls.length===2,'Stale result or duplicate call');
-  dispose(); result.textContent='PASS: journal Stop and Retry; 2 provider requests, 1 journal save, late result ignored';
+  assert(calls[1].history.length===2 && calls[1].history[0].includes('Synthetic line 2'), 'Recent scan did not select the tail');
+  await click('Settings'); await click('Full rescan');
+  await wait(()=>calls.length===3 && status()?.full && status()?.batch===1,'first full batch');
+  assert(calls[2].history[0].includes('Synthetic line 0'),'Full scan missed the first turn');
+  calls[2].release('Intermediate');
+  await wait(()=>calls.length===4 && status()?.batch===2,'second full batch');
+  assert(records.get(path).scene.location==='Retry location','Full scan saved an intermediate batch');
+  calls[3].release('Full location');
+  await wait(()=>status()?.outcome==='completed' && records.get(path).scene.location==='Full location','full commit');
+  assert(calls.length===4 && writes.filter(p=>p===path).length===2,'Full scan request or save count');
+  dispose(); result.textContent='PASS: recent scan 1 batch, full scan 2 batches, Stop and Retry keep their scope, no late or intermediate save';
 }
 check().catch(report);
 </script>

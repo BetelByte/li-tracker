@@ -253,8 +253,11 @@ async function scan(c: Chat, job:ScanJob) {
   const status = (phase:ScanStatus['phase'], batch?:number) => {
     if (batch && phase==='preparing') job.preview.start(batch,'waiting')
     if (batch && phase==='querying') {
-      const canStream=typeof spindle.generate[s.model ? 'rawStream' : 'quietStream']==='function'
+      const stream=s.model ? 'rawStream' : 'quietStream'
+      const canStream=typeof spindle.generate[stream]==='function'
       job.preview.start(batch,canStream ? 'stream' : 'buffered')
+      sendStatus(c,job,phase,{batch,modelRoute:canStream ? stream : s.model ? 'raw' : 'quiet'})
+      return
     }
     sendStatus(c,job,phase,{batch})
   }
@@ -302,7 +305,12 @@ async function scan(c: Chat, job:ScanJob) {
         cards=await wait(cardContext(c,author))
         verifyRevision()
         ;({state:result,model}=await wait(queryState(spindle,s,c.uid,result,newTurns,cards,full,verifyRevision,{signal,progress:status,
-          onToken:(text,batch)=>{verifyRevision(); job.preview.append(batch,text)},
+          onToken:(text,batch)=>{
+            verifyRevision()
+            // Only one status per batch for the first answer token. Do not send its text.
+            if (!c.scanStatus.answerStarted) sendStatus(c,job,'querying',{batch,modelRoute:c.scanStatus.modelRoute,answerStarted:true})
+            job.preview.append(batch,text)
+          },
           onFinal:(text,batch)=>{verifyRevision(); job.preview.final(batch,text)},
         })))
       }

@@ -407,6 +407,9 @@ export interface ScanStatus {
   outcome?: 'completed' | 'stopped' | 'timeout' | 'error' | 'superseded'
   full?: boolean
   batch?: number
+  /** Query status only. These fields never contain provider output or identifiers. */
+  modelRoute?: 'rawStream' | 'quietStream' | 'raw' | 'quiet'
+  answerStarted?: boolean
   startedAt: number
   lastError: string | null
 }

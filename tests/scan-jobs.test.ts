@@ -114,7 +114,9 @@ scenario('a slow stream keeps its time limit and preview when the account settin
     await finish.promise
     yield {type:'done',content:'{"scene":{"location":"station"}}'}
   }})
-  h.manual(); const job=await h.phase('querying'); h.watch(job,'tab'); await tick()
+  h.manual(); await until(()=>!!h.latest()?.answerStarted,'first answer token'); const job=h.latest()!
+  expect(job).toMatchObject({phase:'querying',modelRoute:'quietStream',answerStarted:true})
+  h.watch(job,'tab'); await tick()
   h.command({type:'save_settings',settings:{scanTimeoutSeconds:20}})
   expect((await h.snapshot()).settings.scanTimeoutSeconds).toBe(20)
   expect((await h.snapshot(other)).settings.scanTimeoutSeconds).toBe(90)
@@ -140,11 +142,12 @@ scenario('Retry takes the new request limit; Stop still aborts an extended reque
 })
 
 scenario('one stream: opt-in session snapshots before validation, one final write',async h=>{
-  const start=Promise.withResolvers<void>(), finish=Promise.withResolvers<void>()
+  const start=Promise.withResolvers<void>(), answer=Promise.withResolvers<void>(), finish=Promise.withResolvers<void>()
   let calls=0
   Object.assign(h.api.generate,{async *quietStream(){
     calls++; await start.promise
     yield {type:'reasoning',token:'hidden reasoning'}
+    await answer.promise
     yield {type:'token',token:'{"scene":{"location":"Un'}
     await finish.promise
     yield {type:'token',token:'derpass"}}'}
@@ -156,6 +159,9 @@ scenario('one stream: opt-in session snapshots before validation, one final writ
   h.watch(job,'tab-A'); await tick(); expect(h.frames()).toHaveLength(1)
   expect(h.frames()[0]).toMatchObject({uid:owner,session:'tab-A',watchId:'watch-A',batch:1,mode:'stream',text:''})
   start.resolve(); await tick(200)
+  expect(h.frames().at(-1)?.text).toBe(''); expect(h.latest()?.answerStarted).toBeFalsy()
+  answer.resolve(); await tick(200)
+  expect(h.latest()).toMatchObject({phase:'querying',batch:1,modelRoute:'quietStream',answerStarted:true})
   expect(h.frames().at(-1)?.text).toBe('{"scene":{"location":"Un'); expect(h.saves()).toHaveLength(0)
   expect(JSON.stringify(await h.snapshot())).not.toContain('Underpass'); expect(h.frames().every(f=>f.session==='tab-A')).toBe(true)
   h.watch(job,'tab-B','old'); h.watch(job,'tab-B','new'); h.watch(job,'tab-B','old',false)
@@ -164,6 +170,8 @@ scenario('one stream: opt-in session snapshots before validation, one final writ
   expect(h.frames().slice(before).every(f=>f.session==='tab-B' && f.watchId==='new')).toBe(true)
   expect(h.frames().at(-1)?.text).toBe('{"scene":{"location":"Underpass"}}')
   expect(JSON.stringify(h.frames())).not.toContain('hidden'); expect(calls).toBe(1); expect(h.requests).toHaveLength(0)
+  expect(h.statuses().filter(s=>s.answerStarted)).toHaveLength(1)
+  expect(JSON.stringify(h.statuses())).not.toMatch(/Underpass|hidden|scene|location/)
   expect(h.saves()).toHaveLength(1); expect(h.saved()?.scene.location).toBe('Underpass')
   h.watch(job,'returning-tab'); await tick(); expect(h.frames().some(f=>f.session==='returning-tab')).toBe(false)
 })

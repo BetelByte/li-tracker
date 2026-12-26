@@ -137,6 +137,32 @@ test('answer deltas do not restart the configured request timer',async()=>{
   } finally { jest.useRealTimers() }
 })
 
+for (const seconds of [90,600]) for (const model of ['','override']) {
+  test(`${model || 'profile'}: a complete-looking answer without done waits until ${seconds}s`,async()=>{
+    jest.useFakeTimers()
+    try {
+      const finish=Promise.withResolvers<void>(), closed=Promise.withResolvers<void>()
+      const h=fixture(model,async function*(){
+        try {
+          yield {type:'reasoning',token:hidden}
+          yield {type:'token',token:final}
+          await finish.promise; yield {type:'done',content:final,finish_reason:'stop'}
+        } finally { closed.resolve() }
+      },undefined,seconds)
+      const result=h.run()
+      await jest.advanceTimersByTimeAsync(0)
+      await jest.advanceTimersByTimeAsync(seconds*1000-1)
+      expect(h.deltas).toEqual([[final,1]]); expect(h.answers).toEqual([])
+      expect(h.calls[0].req.signal?.aborted).toBe(false)
+      jest.advanceTimersByTime(1)
+      await expect(result).rejects.toMatchObject({name:'TimeoutError',message:`The side LLM call exceeded ${seconds} seconds.`})
+      expect(h.calls[0].req.signal?.aborted).toBe(true)
+      finish.resolve(); await closed.promise
+      expect(h.answers).toEqual([]); expect(h.calls.map(c=>c.route)).toEqual([model ? 'rawStream' : 'quietStream'])
+    } finally { jest.useRealTimers() }
+  })
+}
+
 test('preview callback failures do not change the scan result',async()=>{
   const h=fixture('',async function* () { yield {type:'token',token:'{'}; yield {type:'done',content:final} })
   const fail=()=>{ throw new Error('preview disconnected') }

@@ -7,6 +7,7 @@ const phases: Record<ScanStatus['phase'], string> = {
   idle:'Starting scan', queued:'Scan queued', reading:'Reading chat', harvesting:'Reading story tags',
   preparing:'Preparing request', querying:'Waiting for model', merging:'Merging changes', saving:'Saving journal',
 }
+const routes = {rawStream:'Model override · stream', quietStream:'Connection profile · stream', raw:'Model override · buffered', quiet:'Connection profile · buffered'}
 const outcomes = { completed:'Scan complete', stopped:'Scan stopped', timeout:'Scan timed out', error:'Scan failed', superseded:'Scan replaced' }
 export function ScanStrip({scan, preview, previewAllowed, controlPreview, pending, ready, note, act, refresh}: {
   preview?:PreviewView; previewAllowed?:boolean; controlPreview?:PreviewControl; scan:ScanStatus; pending?:ScanIntent; ready:boolean; note?:string; act:(action:ScanIntent, scan:ScanStatus)=>void; refresh:()=>void
@@ -18,7 +19,7 @@ export function ScanStrip({scan, preview, previewAllowed, controlPreview, pendin
     return ()=>clearInterval(timer)
   },[scan.running,scan.startedAt])
   const seconds = Math.max(0,Math.floor((now-scan.startedAt)/1000))
-  const status = pending === 'stop' ? 'Stopping scan…' : pending === 'retry' ? 'Requesting retry…' : scan.running ? phases[scan.phase] : scan.outcome ? outcomes[scan.outcome] : 'Scan failed'
+  const status = pending === 'stop' ? 'Stopping scan…' : pending === 'retry' ? 'Requesting retry…' : scan.running ? (scan.phase==='querying' && scan.answerStarted ? 'Answer started · waiting for completion' : phases[scan.phase]) : scan.outcome ? outcomes[scan.outcome] : 'Scan failed'
   const elapsed = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds/60)}m ${seconds%60}s`
   const stop = canStop(scan), retry = canRetry(scan)
   const frame=preview?.snapshot
@@ -28,7 +29,8 @@ export function ScanStrip({scan, preview, previewAllowed, controlPreview, pendin
     : !frame.text ? 'Waiting for visible JSON. The provider may buffer its response.' : frame.mode==='buffered' ? 'Buffered response.' : 'Visible model output.'
   return <div class="lit-scan-strip" aria-label="Scan controls" role="group">
     <div class="lit-scan-copy"><strong role="status">{status}</strong>
-      {scan.running && <small>{scan.batch ? `Batch ${scan.batch} · ` : ''}{scan.startedAt ? `${elapsed} elapsed` : 'In progress'}</small>}
+      {scan.running && <small>{scan.full===undefined ? '' : scan.full ? 'Full scan · ' : 'Recent scan · '}{scan.batch ? `Batch ${scan.batch} · ` : ''}{scan.startedAt ? `${elapsed} elapsed` : 'In progress'}</small>}
+      {scan.running && scan.modelRoute && <small>{routes[scan.modelRoute]}</small>}
       {!scan.running && retry && <small>{scan.outcome==='timeout' || scan.outcome==='stopped' ? 'A sent request may still finish. ' : ''}No automatic retry.</small>}
     </div>
     {(stop || retry || pending) && <button type="button" class="lit-btn lit-scan-action" disabled={!!pending || (!stop && !ready)} onClick={()=>act(stop?'stop':'retry',scan)}>{pending==='stop' ? 'Stopping…' : pending==='retry' ? 'Retrying…' : stop ? 'Stop scan' : 'Retry scan'}</button>}
