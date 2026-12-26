@@ -1,6 +1,7 @@
 import { CYOA_TAGS, MACROS, type MacroName, type Settings, type TrackerState } from '../shared'
 
 import { storySections, scansEnabled } from './sections'
+import { writerBrief } from './brief'
 
 export const TRACKER_SENTINEL = 'LI-TRACKER STATE'
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -43,6 +44,13 @@ export function macroValues(state: TrackerState | null, settings: Settings): Rec
   out.li_on = '1'
   out.li_ready = s.scan.lastAt ? '1' : '0'
   out.li_cyoa = cyoaInstructions(settings)
+  out.li_brief = writerBrief(s, settings)
+  if (settings.promptOutput === 'brief') {
+    // Legacy compact presets call individual macros, including secrets and ledger.
+    // Do not export the raw state or detail fields through this alternative path.
+    out.li_tracker = out.li_brief
+    return out
+  }
   if (t.scene) out.li_scene = section('Scene', [s.scene.datetime, s.scene.location, s.scene.timeOfDay === 'unknown' ? '' : s.scene.timeOfDay].filter(Boolean))
   if (t.weather && s.scene.weather) out.li_weather = section('Weather', [s.scene.weather])
   if (t.outfits) out.li_outfits = section('Outfits', s.outfits.map(o => `${o.character}${o.look ? ` (${o.look})` : ''}: ${o.description}`))

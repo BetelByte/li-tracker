@@ -1,6 +1,7 @@
 import type { InterceptorContextDTO, LlmMessageDTO, MacroDefinitionDTO, MacroInvocationContextDTO, SpindleAPI } from 'lumiverse-spindle-types'
 import { DEFAULT_SETTINGS, MACROS, emptyState, type BackendMessage, type FrontendMessage, type ScanStatus, type Settings, type TrackerState } from './shared'
 import { macroValues, TRACKER_SENTINEL } from './backend/format'
+import { BRIEF_SENTINEL } from './backend/brief'
 import { drawerState, scansEnabled } from './backend/sections'
 import { harvest } from './backend/harvest'
 import { committedReply, storyRole, TurnGate } from './backend/turn-gate'
@@ -77,8 +78,9 @@ for (const name of Object.values(MACROS)) {
   const definition = { name, description:`Li-Tracker: ${name}`, category:'extension:li_tracker', returnType:'string' as const,
     handler: (ctx: MacroInvocationContextDTO) => {
       const id = ctx.chatId ?? obj(obj(ctx.env).chat).id
-      const c=validId(id) ? byChat.get(id) : undefined
-      return c?.gate.armed ? c.values?.[name] ?? noChat[name] : noChat[name]
+      const c = validId(id) ? byChat.get(id) : undefined
+      const uid = ctx.userId ?? obj(obj(ctx.env).extra).userId
+      return c?.gate.armed && (!uid || uid === c.uid) && spindle.permissions.has('chats') ? c.values?.[name] ?? noChat[name] : noChat[name]
     },
   }
   spindle.registerMacro(definition as unknown as MacroDefinitionDTO)
@@ -103,7 +105,7 @@ function load(c: Chat): Promise<TrackerState> {
 }
 function publish(a: Account, session?: string) {
   const c = a.active ? a.chats.get(a.active) : undefined
-  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,settings:a.settings,studio:c?.studio.view,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
+  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,settings:a.settings,writerBrief:spindle.permissions.has('chats') ? c?.values?.li_brief ?? '' : '',studio:c?.studio.view,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
 }
 function mutate(c: Chat, fn:(old:TrackerState) => TrackerState | Promise<TrackerState>): Promise<void> {
   const run = c.writes.then(async () => {
@@ -357,18 +359,22 @@ async function intercept(messages: LlmMessageDTO[], ctx: InterceptorContextDTO) 
     const owner = byChat.get(ctx.chatId)
     if (owner && owner.uid !== ctx.userId) return messages
     const a=account(ctx.userId), settings=a.settings, c = getChat(a,ctx.chatId)
-    if (!settings.enabled || !settings.autoInject || ctx.signal?.aborted || ctx.generationType === 'quiet') return messages
+    if (!spindle.permissions.has('chats') || !settings.enabled || !settings.autoInject || ctx.signal?.aborted || ctx.generationType === 'quiet') return messages
     // No storage or LLM call on the prompt path. A cold chat warms asynchronously.
     if (!c.state || !c.gate.armed) { void a.ready.then(() => checkGate(c)).catch(report); return messages }
     const values = c.values!
     const claimedElsewhere = !ctx.isDryRun && [...c.offered].some(([generation,version]) => generation !== ctx.generationId && version === c.stagedVersion)
     const staged = settings.cyoa.enabled && spindle.permissions.has('generation') && !claimedElsewhere ? c.state.cyoa.staged : []
-    const duplicate = messages.some(m => contentText(m).includes(TRACKER_SENTINEL))
-    // A macro can already supply the block. Do not insert it twice, but deliver
-    // a standalone private note if the user has preparations to commit.
-    if (duplicate && !staged.length) return messages
+    // Macros have already resolved. Treat an explicitly placed brief as a block,
+    // including in full mode. Check cards separately so a brief never suppresses them.
+    const blocks = messages.filter(m => !m.__isChatHistory && typeof m.sourceIndexInChat !== 'number').map(contentText)
+    const fullPlaced = blocks.some(block => block.includes(TRACKER_SENTINEL))
+    const briefPlaced = blocks.some(block => block.includes(BRIEF_SENTINEL))
+    // In legacy full mode a preset with the full block controls its own card instructions.
+    const presetControlsCards = fullPlaced && settings.promptOutput === 'full'
     const note = staged.length ? `Private Li-Tracker note: apply these preparations now. Do not quote this note.\n${staged.map(p => `- ${p.title.replace(/\s+/g,' ')} (cost ${p.cost})`).join('\n')}` : ''
-    const parts = [duplicate ? '' : values.li_tracker, duplicate || (values.li_cyoa && messages.some(m => contentText(m).includes(values.li_cyoa))) ? '' : values.li_cyoa,note].filter(Boolean)
+    const parts = [fullPlaced || briefPlaced ? '' : values.li_tracker,
+      presetControlsCards || blocks.some(block => block.includes(values.li_cyoa)) ? '' : values.li_cyoa, note].filter(Boolean)
     if (!parts.length) return messages
     if (staged.length && ctx.generationId && !ctx.isDryRun && spindle.permissions.has('generation')) {
       c.offered.set(ctx.generationId,c.stagedVersion)
@@ -437,9 +443,15 @@ async function frontend(payload: unknown, uid: string, session?: string) {
     const pending = a.settingsWrites.then(async () => {
       const next = settingsPatch(a.settings,message.settings)
       await spindle.userStorage.setJson('settings.json',next,{userId:uid})
-      a.settings = next; a.revision++
+      // A format-only edit changes cached reply text, not the inputs to any
+      // running scan or illustration. Do not cancel a request or schedule a retry.
+      const outputOnly = Object.keys(obj(message.settings)).every(k => k === 'promptOutput')
+      a.settings = next
+      if (!outputOnly) a.revision++
       for (const c of a.chats.values()) {
-        refreshMacros(c); c.studio.invalidate()
+        refreshMacros(c)
+        if (outputOnly) continue
+        c.studio.invalidate()
         if (!scansEnabled(next)) { clearTimeout(c.timer); c.timer = undefined; c.turns.clear(); c.forced = false; c.full = false }
       }
       publish(a)

@@ -23,7 +23,25 @@ Drag the compass to move it without opening the drawer. Its position is saved on
 
 ### Use macros in any Lumiverse preset
 
-Add `{{li_tracker}}` where you want the full tracker block, or turn on **Auto-inject tracker state** without adding the macro. Use one method to avoid duplicate context. For selected fields only, use macros such as `{{li_scene}}`, `{{li_weather}}`, or `{{li_relationships}}` instead of the full block. Add `{{li_cyoa}}` to request choice cards when CYOA is enabled. No preset import is needed.
+**Full journal** is the default. Add `{{li_tracker}}` for the selected reply context, or turn on **Auto-inject tracker state** without adding a macro. In Full journal mode, you can instead select fields with macros such as `{{li_scene}}` and `{{li_relationships}}`. Turn auto-injection off when you want only those fields. `{{li_cyoa}}` requests choice cards independently. No preset import is needed.
+
+### Give the next reply a Writer Brief
+
+In **Settings → Injection**, open **Preview Writer Brief**. Select **Writer Brief** under **Reply context** to use it instead of the full journal. The preview and the reply use the same cached text for this chat. Changing the format does not edit the journal, start a scan, change auto-injection, or call a model. There is no preset token target.
+
+The brief includes recorded place, time, and weather when their trackers are on. It names an NPC only if its status places it at the current location (for example, `at East Ferry`). Old encounters, outfits, and bonds do not establish presence. A narrow exception for commitments uses the last message-linked Crossroads selection if it matches the last recorded choice and explicitly says the commitment was public (for example, `I publicly promise to pay the fare.`). It reports the choice, not a predicted consequence. This requires Ledger, CYOA, and Crossroads to be on. The journal has no general field for public commitments. When evidence is missing, the brief omits the line. With no eligible facts it returns no text.
+
+The brief does not export private knowledge, motives, plots, flags, or the complete ledger. It drops a candidate field that repeats a recorded secret topic or detail, plot title, detail or unlock condition, or motive text. The drawer spoiler guard does not change this rule. This is a selection of recorded fields, not a semantic privacy filter for the entire prompt. Incorrect source facts, paraphrases in free-text fields, raw chat history, other extensions, or other preset blocks can still disclose information. Check the preview and the host's Prompt Breakdown.
+
+| Preset in Writer Brief mode | Auto-injection off | Auto-injection on (with `interceptor` permission) |
+| --- | --- | --- |
+| v5 full or a custom block with `{{li_tracker}}` | The macro supplies the brief. | The interceptor recognizes the brief and does not add another state block. |
+| v5 compact, v5 detail off, no macros, or a custom preset with only detail macros | No tracker facts. Detail macros and `{{li_state_json}}` return no text in Brief mode. | The interceptor supplies the brief when it has facts. |
+| A custom block with `{{li_brief}}` | The macro supplies the brief. | The interceptor does not add another state block. |
+
+`{{li_brief}}` also works in Full journal mode. Use only one block macro; the interceptor does not remove duplicates you explicitly place. Select Writer Brief for brief-only automatic output. In Full journal mode, an empty brief leaves no marker and auto-injection can still add the full journal. Without auto-injection, use `{{li_cyoa}}` if you want card instructions. Multi-pick still requires auto-injection to deliver staged preparations as a separate note. A disabled tracker, a missing chat, or a cold cache does not supply another chat's facts.
+
+Concept credit: Prolix's **Lumiverse-SimTracker** inspired the separation of a detailed journal from a short writer-facing view. This projection and its wording were written for Li-Tracker.
 
 ## Scan modes and provider data
 

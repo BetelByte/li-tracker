@@ -52,6 +52,9 @@ export function setup(ctx: SpindleFrontendContext) {
     model.settings=next
   }
   function save(patch: Partial<Settings>) {
+    // The preview comes from the same cached snapshot as the macro. Hide it until
+    // the backend applies a change that can remove projected facts.
+    if (patch.enabled !== undefined || patch.trackers || patch.cyoa) model.writerBrief=undefined
     setSettings({...model.settings,...patch}); draft = {...draft,...patch}; model.saving = 'Saving…'
     if (patch.weatherWidget !== undefined) writeLocal('weather-open',patch.weatherWidget)
     queueRender(); clearTimeout(saveTimer); clearTimeout(savedTimer)
@@ -101,7 +104,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   function changeChat(chat: string | null) {
     if (chat === activeChat) return
-    activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.studio=undefined; model.prompt=undefined; model.gallery=readGallery(chat)
+    activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.writerBrief=undefined; model.studio=undefined; model.prompt=undefined; model.gallery=readGallery(chat)
     model.waitingForFirstMessage=undefined; model.error=undefined; model.scan=undefined; model.imageError=undefined
     queueRender()
   }
@@ -112,7 +115,7 @@ export function setup(ctx: SpindleFrontendContext) {
       const chat = ctx.getActiveChat().chatId
       changeChat(chat)
       if (msg.hasUser && msg.chatId !== chat) return
-      model.state=msg.state; model.studio=msg.studio; model.permissions=msg.permissions; model.hasUser=msg.hasUser; model.waitingForFirstMessage=msg.waitingForFirstMessage
+      model.state=msg.state; model.writerBrief=msg.writerBrief; model.studio=msg.studio; model.permissions=msg.permissions; model.hasUser=msg.hasUser; model.waitingForFirstMessage=msg.waitingForFirstMessage
       if (sent && Object.keys(sent).every(key => {
         const k=key as keyof Settings, actual=msg.settings[k], expected=sent?.[k]
         return typeof expected === 'object' && expected !== null ? Object.entries(expected).every(([p,v]) => (actual as unknown as Record<string,unknown>)?.[p] === v) : actual === expected
@@ -120,6 +123,7 @@ export function setup(ctx: SpindleFrontendContext) {
         sent=undefined
         if (!draft) { model.saving='Saved'; savedTimer=setTimeout(() => {model.saving='';queueRender()},1800) }
       }
+      if (sent?.trackers || draft?.trackers || sent?.cyoa || draft?.cyoa || sent?.enabled !== undefined || draft?.enabled !== undefined) model.writerBrief=undefined
       setSettings({...msg.settings,...sent,...draft})
     } else if (msg.type === 'options') model.options=msg.options
     else if (msg.type === 'scan_status') { if (msg.status.chatId === model.chatId) model.scan=msg.status }

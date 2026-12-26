@@ -1,3 +1,5 @@
+.lit-scope .lit-brief-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* ============================================================
    Li-Tracker — design system
    Every rule is scoped under `.lit-scope` so nothing leaks into the host.
