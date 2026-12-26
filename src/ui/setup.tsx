@@ -11,6 +11,7 @@ import { mountLauncher } from './launcher'
 import { visualScopeReduced } from '../illustrations'
 import { visibleStudio } from './gallery'
 import { PromptDrafts } from './prompt-drafts'
+import { ScanFeed, canRetry, canStop } from './scan-status'
 import { mountInlineImages } from './inline-images'
 import { mark, readLocal, writeLocal } from './primitives'
 
@@ -19,6 +20,9 @@ export function setup(ctx: SpindleFrontendContext) {
   tab.root.classList.add('lit-tab-root')
   const removeStyle = ctx.dom.addStyle(css+'\n'+dockCss)
   const dock = mountChatDock(ctx)
+  const scans = new ScanFeed()
+  let ackTimer: ReturnType<typeof setTimeout> | undefined
+  let checkingScan = false
   let activeChat = ctx.getActiveChat().chatId
   const model: Model = {chatId:activeChat,state:null,settings:DEFAULT_SETTINGS,permissions:{},saving:''}
   let disposed = false, queued = false
@@ -34,6 +38,7 @@ export function setup(ctx: SpindleFrontendContext) {
   const listeners: Array<() => void> = []
   const send = (msg: FrontendMessage) => {
     if (disposed) return false
+    if (msg.type === 'get_state' && model.scanPending) checkingScan = true
     if (msg.type === 'correct_record') {
       if (msg.chatId !== model.chatId || msg.chatId !== ctx.getActiveChat().chatId) return false
       flushSave()
@@ -76,9 +81,36 @@ export function setup(ctx: SpindleFrontendContext) {
     const patch = draft; draft = undefined; sent = {...sent,...patch}
     if (!send({type:'save_settings',settings:patch})) {sent=undefined; model.saving='Not saved'; queueRender()}
   }
+  function clearScanCommand() {
+    clearTimeout(ackTimer); checkingScan = false; model.scanPending = undefined; model.scanNote = undefined
+  }
+  function updateScan(status: Model['scan'] | null, snapshot: boolean) {
+    if (status && (status.chatId !== model.chatId || status.chatId !== ctx.getActiveChat().chatId)) return
+    const old = model.scan, result = scans.update(status,snapshot)
+    if (result === 'refresh') send({type:'get_state'})
+    if (result !== 'accepted') return
+    model.scan = scans.current
+    if (old?.runtimeId !== status?.runtimeId || old?.jobId !== status?.jobId || old?.running !== status?.running || status?.phase === 'saving') clearScanCommand()
+    else if (snapshot && checkingScan) {
+      clearScanCommand(); model.scanNote = 'No change confirmed. Check the current status before trying again.'
+    }
+  }
   async function action(msg: FrontendMessage) {
     const chat = model.chatId
     if (!chat || chat !== ctx.getActiveChat().chatId) return
+    if (msg.type === 'stop_scan' || (msg.type === 'rescan' && msg.retryJobId)) {
+      const stop = msg.type === 'stop_scan', job = stop ? msg.jobId : msg.retryJobId
+      if (model.scanPending || msg.chatId !== chat || model.scan?.jobId !== job || !(stop ? canStop(model.scan) : canRetry(model.scan))) return
+      clearScanCommand(); model.scanPending = stop ? 'stop' : 'retry'; model.error = undefined
+      // Latch before sending. Double taps and synchronous backend responses are safe.
+      if (!stop) flushSave()
+      if (!send(msg)) clearScanCommand()
+      else if (model.scanPending) ackTimer = setTimeout(()=>{
+        model.scanNote = 'Waiting for confirmation.'; send({type:'get_state'}); queueRender()
+      },5000) // One local state read, never a provider request or a scan retry.
+      queueRender(); return
+    }
+    if (model.scanPending || (msg.type === 'rescan' && model.scan?.running)) return
     if (msg.type === 'reset_state') {
       try {
         const prompt = 'Remove this chat’s tracked state? This does not delete chat messages.'
@@ -111,6 +143,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   function changeChat(chat: string | null) {
     if (chat === activeChat) return
+    scans.changeChat(); clearScanCommand(); model.hasUser=undefined
     activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.writerBrief=undefined; model.waitingForFirstMessage=undefined; model.studio=undefined; model.studioError=undefined; model.prompt=chat ? prompts.get(chat) : undefined; inlineImages.refresh()
     model.error=undefined; model.scan=undefined; model.imageError=undefined; model.correctionResult=undefined
     queueRender()
@@ -122,6 +155,8 @@ export function setup(ctx: SpindleFrontendContext) {
       const chat = ctx.getActiveChat().chatId
       changeChat(chat)
       if (msg.hasUser && msg.chatId !== chat) return
+      if (!msg.hasUser || chatsRevoked || !msg.permissions.chats) { scans.changeChat(); clearScanCommand(); model.scan=undefined }
+      else if (chat) updateScan(msg.scanStatus,true)
       if (!msg.hasUser) {prompts.clear(); model.prompt=undefined; imageJob=undefined; model.pending=undefined}
       model.state=msg.state; model.writerBrief=msg.hasUser && !chatsRevoked && msg.permissions.chats ? msg.writerBrief : undefined; model.waitingForFirstMessage=msg.waitingForFirstMessage; model.studio=visibleStudio(chat,msg,chatsRevoked,id=>readLocal(`gallery:${id}`,[])); model.permissions=msg.permissions; model.hasUser=msg.hasUser
       model.studioError=chat && chat === msg.chatId && msg.hasUser && !chatsRevoked && msg.permissions.chats ? msg.studioError : undefined
@@ -135,7 +170,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (sent?.trackers || draft?.trackers || sent?.cyoa || draft?.cyoa || sent?.enabled !== undefined || draft?.enabled !== undefined) model.writerBrief=undefined
       setSettings({...msg.settings,...sent,...draft}); inlineImages.refresh()
     } else if (msg.type === 'options') model.options=msg.options
-    else if (msg.type === 'scan_status') { if (msg.status.chatId === model.chatId) model.scan=msg.status }
+    else if (msg.type === 'scan_status') { if (model.hasUser && !chatsRevoked && model.permissions.chats) updateScan(msg.status,false) }
     else if (msg.type === 'enhanced_prompt' || msg.type === 'image_result') {
       const job = imageJob
       if (!job || msg.requestId !== job.id || (msg.type === 'enhanced_prompt') !== (job.type === 'enhance_prompt')) return
@@ -158,7 +193,7 @@ export function setup(ctx: SpindleFrontendContext) {
     if (p?.extensionId && p.extensionId !== 'li_tracker') return
     if (Array.isArray(p?.allGranted)) chatsRevoked=!p.allGranted.includes('chats')
     else if (p?.permission === 'chats') chatsRevoked=p.granted !== true
-    if (chatsRevoked) model.writerBrief=undefined
+    if (chatsRevoked) { model.writerBrief=undefined; scans.changeChat(); clearScanCommand(); model.scan=undefined }
     model.studio=undefined; model.studioError=undefined; inlineImages.refresh(); queueRender(); request()
   }
   const onChat = () => {changeChat(ctx.getActiveChat().chatId);send({type:'get_state'})}
@@ -166,7 +201,7 @@ export function setup(ctx: SpindleFrontendContext) {
   const clock = setInterval(queueRender,60000)
   queueRender(); request()
   return () => {
-    disposed=true; clearTimeout(saveTimer); clearTimeout(savedTimer); clearInterval(clock)
+    disposed=true; clearScanCommand(); clearTimeout(saveTimer); clearTimeout(savedTimer); clearInterval(clock)
     listeners.forEach(fn => fn()); inlineImages.destroy(); messages.destroy(); launcher.destroy(); dock?.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
   }
 }
