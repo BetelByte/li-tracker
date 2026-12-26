@@ -394,7 +394,14 @@ export interface OptionsPayload {
 export interface ScanStatus {
   chatId: string
   running: boolean
-  phase: 'idle' | 'reading' | 'harvesting' | 'querying' | 'merging' | 'saving'
+  phase: 'idle' | 'queued' | 'reading' | 'harvesting' | 'preparing' | 'querying' | 'merging' | 'saving'
+  /** Optional for compatibility with status from an older backend. */
+  runtimeId?: string
+  seq?: number
+  jobId?: string
+  outcome?: 'completed' | 'stopped' | 'timeout' | 'error' | 'superseded'
+  full?: boolean
+  batch?: number
   startedAt: number
   lastError: string | null
 }
@@ -402,7 +409,8 @@ export interface ScanStatus {
 export type FrontendMessage =
   | { type: 'get_state' }
   | { type: 'save_settings'; settings: Partial<Settings> }
-  | { type: 'rescan'; chatId?: string; full?: boolean }
+  | { type: 'rescan'; chatId?: string; full?: boolean; retryJobId?: string }
+  | { type: 'stop_scan'; chatId: string; jobId: string }
   | { type: 'reset_state' }
   | CorrectionCommand
   | { type: 'stage_pick'; pick: StagedPick; add: boolean }
@@ -425,6 +433,7 @@ export type BackendMessage =
       studioError?: string
       hasUser: boolean
       waitingForFirstMessage?: boolean
+      scanStatus?: ScanStatus | null
     }
   | { type: 'options'; options: OptionsPayload }
   | { type: 'scan_status'; status: ScanStatus }
