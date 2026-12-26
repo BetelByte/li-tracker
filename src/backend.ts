@@ -1,16 +1,17 @@
 import type { InterceptorContextDTO, LlmMessageDTO, MacroDefinitionDTO, MacroInvocationContextDTO, SpindleAPI } from 'lumiverse-spindle-types'
 import { DEFAULT_SETTINGS, MACROS, emptyState, type BackendMessage, type FrontendMessage, type ScanStatus, type Settings, type TrackerState } from './shared'
 import { macroValues, TRACKER_SENTINEL } from './backend/format'
+import { BRIEF_SENTINEL } from './backend/brief'
 import { drawerState, scansEnabled } from './backend/sections'
 import { harvest } from './backend/harvest'
-import { committedReply, storyRole, TurnGate } from './backend/turn-gate'
+import { committedReply, latestSavedUserBefore, savedUserTurn, storyRole, TurnGate } from './backend/turn-gate'
 import { applyCorrection } from './corrections'
 import { correctionStamp, guardKey, keepCorrections, loadGuard, markCorrection, unchangedEvidence, type CorrectionGuard } from './backend/correction-guard'
-import { connectionFor, generateText, queryState, readTurns, sameHistory, type Turn } from './backend/scan'
+import { connectionFor, generateText, queryState, readTurns, sameHistory, savedPersonaContext, type Turn } from './backend/scan'
 import { int, loadState, obj, settingsPatch, text } from './backend/state'
 import { accountSettings } from './backend/settings-migration'
 import { ChatIllustrator } from './backend/illustrator'
-import { bindingEligibility, referenceSupport, legacyManualParameters } from './backend/image-provider'
+import { bindingEligibility, referenceSupport, manualImageParameters } from './backend/image-provider'
 import { scenePrompt, visualScopeReduced } from './illustrations'
 
 declare const spindle: SpindleAPI
@@ -30,6 +31,7 @@ interface Chat {
   studio:ChatIllustrator
   gate:TurnGate
   events:Promise<unknown>
+  studioError?:string
   state?: TrackerState
   correctionGuard?: CorrectionGuard
   loading?: Promise<TrackerState>
@@ -38,7 +40,7 @@ interface Chat {
   revision: number
   turns: Set<string>
   recentIds: Set<string>
-  lastInput?: { turns: Turn[]; full: boolean; settingsRevision: number }
+  lastInput?: { turns: Turn[]; authorKey: string; full: boolean; settingsRevision: number }
   scans: number
   timer?: ReturnType<typeof setTimeout>
   busy: boolean
@@ -71,7 +73,7 @@ function getChat(a: Account, id: string): Chat {
 }
 const path = (c: Chat) => `chats/${c.id}.json`
 function refreshMacros(c: Chat) {
-  c.values = macroValues(c.gate.armed ? c.state ?? null : null,account(c.uid).settings)
+  c.values = macroValues(c.state ?? null,account(c.uid).settings,c.gate.armed)
 }
 const noChat = macroValues(null,DEFAULT_SETTINGS)
 for (const name of Object.values(MACROS)) {
@@ -80,8 +82,9 @@ for (const name of Object.values(MACROS)) {
   const definition = { name, description:`Li-Tracker: ${name}`, category:'extension:li_tracker', returnType:'string' as const,
     handler: (ctx: MacroInvocationContextDTO) => {
       const id = ctx.chatId ?? obj(obj(ctx.env).chat).id
-      const c=validId(id) ? byChat.get(id) : undefined
-      return c?.gate.armed ? c.values?.[name] ?? noChat[name] : noChat[name]
+      const c = validId(id) ? byChat.get(id) : undefined
+      const uid = ctx.userId ?? obj(obj(ctx.env).extra).userId
+      return c && (!uid || uid === c.uid) && spindle.permissions.has('chats') ? c.values?.[name] ?? noChat[name] : noChat[name]
     },
   }
   spindle.registerMacro(definition as unknown as MacroDefinitionDTO)
@@ -98,7 +101,7 @@ function load(c: Chat): Promise<TrackerState> {
     return spindle.storage.getJson<unknown>(path(c),{fallback:null}) // 0.1.0 migration, only after the owner check
   })().then(raw => {
     byChat.set(c.id,c)
-    c.correctionGuard = loadGuard(raw)
+    c.correctionGuard = loadGuard(raw,c.id)
     c.state = loadState(c.id,raw)
     refreshMacros(c)
     return c.state
@@ -106,8 +109,8 @@ function load(c: Chat): Promise<TrackerState> {
   return c.loading
 }
 function publish(a: Account, session?: string) {
-  const c = a.active ? a.chats.get(a.active) : undefined
-  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,settings:a.settings,studio:c?.studio.view,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
+  const c = a.active && spindle.permissions.has('chats') ? a.chats.get(a.active) : undefined
+  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,settings:a.settings,writerBrief:c?.values?.li_brief ?? '',studio:c?.studio.view,studioError:c?.studioError,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
 }
 function mutate(c: Chat, fn:(old:TrackerState, setGuard:(value:CorrectionGuard|undefined)=>void) => TrackerState | Promise<TrackerState>): Promise<void> {
   const run = c.writes.then(async () => {
@@ -127,6 +130,7 @@ function mutate(c: Chat, fn:(old:TrackerState, setGuard:(value:CorrectionGuard|u
 }
 async function checkGate(c:Chat) {
   await load(c) // Verify the account before any chat history read.
+  if (!spindle.permissions.has('chats') || !spindle.permissions.has('chat_mutation')) return false
   const armed=c.gate.armed
   await c.gate.check(spindle,c.id)
   if(armed!==c.gate.armed) gateChanged(c)
@@ -137,10 +141,15 @@ function gateChanged(c:Chat) {
   const a=account(c.uid)
   if(a.active===c.id) publish(a)
 }
+async function loadPanel(c:Chat) {
+  await checkGate(c) // Verify the owner before loading or publishing the separate gallery.
+  try {await c.studio.load();c.studioError=undefined}
+  catch {c.studioError='Could not read this chat’s illustration record. No automatic request can run. Reopen the journal to check again.'}
+}
 async function select(a: Account, id: string | null) {
   const revision = ++a.selection
   a.active = id
-  if (id && spindle.permissions.has('chats')) { const c=getChat(a,id); await Promise.all([checkGate(c),c.studio.load()]) }
+  if (id && spindle.permissions.has('chats')) await loadPanel(getChat(a,id))
   if (a.selection === revision) publish(a)
 }
 async function findActive(a: Account) {
@@ -150,20 +159,26 @@ async function findActive(a: Account) {
   const result = await spindle.chats.getActive(a.uid)
   if (revision === a.selection) await select(a,validId(result?.id) ? result.id : null)
 }
-async function cardContext(c: Chat, turns:Turn[]) {
+async function scanAuthor(c:Chat, turns:Turn[]) {
+  const reply=turns.at(-1)
+  if (reply?.role!=='assistant' || reply.index_in_chat===undefined) return null
+  return turns.findLast(t=>t.role==='user') ?? await latestSavedUserBefore(spindle,c.id,reply.index_in_chat)
+}
+type Author = NonNullable<Awaited<ReturnType<typeof scanAuthor>>>
+const authorKey=(author:Author|null)=>JSON.stringify(author && [author.id,author.index_in_chat,author.personaId,author.speaker])
+async function cardContext(c: Chat, author:Author) {
   const chat = spindle.permissions.has('chats') ? await spindle.chats.get(c.id,c.uid) : null
-  // InputArea stores the resolved chat/character/tag/default selection on the user row.
-  // The account-wide active persona can belong to a different open chat.
-  const latest=turns.findLast(t=>t.role==='user'), meta=obj(chat?.metadata)
-  const pid=meta.temporary===true || (meta.active_persona_id && meta.active_persona_id!==latest?.personaId) ? undefined : latest?.personaId
+  if (chat?.id !== c.id) throw new Error('Cannot verify the scan chat owner.')
+  // Only the saved author of a user row preceding this reply is relevant. The
+  // chat selector can change between sending a message and finishing a scan.
   const [char,persona] = await Promise.all([
-    chat?.character_id && spindle.permissions.has('characters') ? spindle.characters.get(chat.character_id,c.uid) : null,
-    chat?.id===c.id && pid && spindle.permissions.has('personas') ? spindle.personas.get(pid,c.uid).catch(()=>null) : null,
+    chat.character_id && spindle.permissions.has('characters') ? spindle.characters.get(chat.character_id,c.uid) : null,
+    savedPersonaContext(spindle,c.uid,author),
   ])
   const field = (value: unknown) => text(value).slice(0,600)
   return {
     character:char && {name:field(char.name),description:field(char.description),personality:field(char.personality),scenario:field(char.scenario)},
-    persona:persona?.id===pid && persona ? {name:field(persona.name),title:field(persona.title),description:field(persona.description)} : null,
+    persona,
   }
 }
 
@@ -205,9 +220,11 @@ async function scan(c: Chat) {
     const end=rows.findLastIndex(t=>t.role==='assistant' && (forced || counted.includes(t.id)))
     const turns=rows.slice(0,end+1)
     if (!turns.length) { for(const id of counted) c.turns.delete(id); return }
+    const author=await scanAuthor(c,turns)
+    if (!author) { for (const id of counted) c.turns.delete(id); return }
+    const key=authorKey(author)
     verifyRevision()
-    if (!forced && c.lastInput?.full === full && c.lastInput.settingsRevision === cfg && sameHistory(c.lastInput.turns,turns)) {
-      c.studio.discard(counted)
+    if (!forced && c.lastInput?.full === full && c.lastInput.settingsRevision === cfg && c.lastInput.authorKey===key && sameHistory(c.lastInput.turns,turns)) {
       for (const id of counted) c.turns.delete(id)
       return
     }
@@ -227,7 +244,7 @@ async function scan(c: Chat) {
     if (s.scanMode !== 'harvest') {
       status('querying')
       try {
-        cards=await cardContext(c,turns)
+        cards=await cardContext(c,author)
         ;({state:result,model}=await queryState(spindle,s,c.uid,result,newTurns,cards,full,verifyRevision))
       }
       catch (e) { if (e instanceof StaleScan) throw e; lastError = errorText(e); report(e) }
@@ -239,13 +256,14 @@ async function scan(c: Chat) {
       if (guard && (!lastError || harvested)) {
         if (await unchangedEvidence(spindle,c.id,guard,history,full,s.scanDepth)) {
           result=keepCorrections(current,result,guard,s)
-          if (!guard.stamp) setGuard({...guard,stamp:await correctionStamp(spindle,c.id,s.scanDepth)})
+          if (!guard.stamp || !guard.stamp.version && full) setGuard({...guard,stamp:await correctionStamp(spindle,c.id,s.scanDepth)})
         } else setGuard(undefined)
       }
-      // A chat override or card can change without a message event. Recheck both the
-      // card context and the window used for the guard before committing any changes.
-      if (cards && JSON.stringify(cards)!==JSON.stringify(await cardContext(c,turns))) throw new StaleScan()
+      // Card edits and row reattribution can change the evidence during a scan.
+      // A selector change alone must not change the saved author.
       if (!sameHistory(history,await readTurns(spindle,c.id,s.scanDepth,full))) throw new StaleScan()
+      if (key!==authorKey(await scanAuthor(c,turns))) throw new StaleScan()
+      if (cards && JSON.stringify(cards)!==JSON.stringify(await cardContext(c,author))) throw new StaleScan()
       verifyRevision()
       const success = !lastError || harvested
       const next = success ? { ...result, cyoa:current.cyoa } : current
@@ -255,10 +273,8 @@ async function scan(c: Chat) {
         scan:{lastAt:success ? Date.now() : current.scan.lastAt,durationMs:Date.now()-startedAt,model,error:lastError,full,messages:turns.length} }
     })
     if (!lastError || harvested) c.scans++
-    if (!forced && !lastError && c.state && c.revision===revision && a.revision===cfg) void c.studio.scanned(c.state,turns,counted).catch(report)
-    else c.studio.discard(counted)
     // Keep a snapshot, not references to mutable host records. Do not cache failed scans.
-    if (!lastError) c.lastInput = {turns,full,settingsRevision:cfg}
+    if (!lastError) c.lastInput = {turns,authorKey:key,full,settingsRevision:cfg}
     for (const id of counted) c.turns.delete(id)
   } catch (e) {
     if (e instanceof StaleScan) {
@@ -295,12 +311,13 @@ function chatEvent(fn:(c:Chat,p:Record<string,unknown>)=>unknown|Promise<unknown
     c.events=c.events.then(()=>fn(c,p)).catch(report)
   })
 }
-spindle.on('MESSAGE_SENT',chatEvent(async(c,p)=>{
+const messageSent=chatEvent(async(c,p)=>{
   const m=obj(p.message), role=storyRole(m)
-  if (!role || !validId(m.id) || (m.chat_id && m.chat_id!==c.id)) return
+  if (p.authored || !role || !validId(m.id) || (m.chat_id && m.chat_id!==c.id)) return
   if (role==='user') {
+    if (!savedUserTurn(c.id,m)) return
     c.revision++ // Supersede any slow scan using the previous turn's persona.
-    if (!c.gate.armed || p.inserted) c.gate.reset()
+    if (!c.gate.armed || p.inserted) { c.gate.reset(); refreshMacros(c) }
     await checkGate(c) // Verify that a replayed or inserted first send is still present.
     return
   }
@@ -308,26 +325,30 @@ spindle.on('MESSAGE_SENT',chatEvent(async(c,p)=>{
   if (!scansEnabled(account(c.uid).settings) || !c.gate.after(m)) return
   remember(c,m.id)
   if (c.turns.has(m.id)) queue(c)
-}))
-spindle.on('MESSAGE_DELETED',chatEvent(async(c)=>{
-  c.gate.reset(); c.revision++; c.studio.invalidate(); c.forced=false; c.full=false; c.turns.clear()
+})
+const messageDeleted=chatEvent(async(c,p)=>{
+  c.studio.messageChanged('MESSAGE_DELETED',p)
+  if ((obj(p.message).id ?? p.messageId)===c.gate.first?.id) c.studio.invalidate()
+  c.gate.reset(); c.revision++; c.forced=false; c.full=false; c.turns.clear()
   gateChanged(c); await checkGate(c)
-}))
+})
 const editEvent = (event:string) => chatEvent(async(c,p) => {
   const m=obj(p.message)
   // Ordinary host completion uses updateMessage() on the staged row. ENDED schedules the scan.
+  c.studio.messageChanged(event,p)
   if (event==='MESSAGE_EDITED' && c.studio.staging(m.id)) return
-  c.studio.invalidate()
-  if(m.id===c.gate.first?.id && storyRole(m)!=='user') { c.gate.reset(); c.revision++; gateChanged(c) }
+  if (m.chat_id && m.chat_id!==c.id) return
+  if (savedUserTurn(c.id,m) || m.id===c.gate.first?.id) {
+    c.revision++; c.lastInput=undefined; c.gate.reset(); gateChanged(c)
+    if (!savedUserTurn(c.id,m)) c.studio.invalidate()
+  }
   await checkGate(c)
-  if (!c.gate.armed && storyRole(m)==='user' && spindle.permissions.has('chat_mutation') && c.gate.accept(m)) gateChanged(c)
   if (!c.gate.armed || !scansEnabled(account(c.uid).settings) || !account(c.uid).settings.scanOnEdit || !validId(m.id)) return
   if (storyRole(m)==='user') {
     if (!(await committedReply(spindle,c.id,c.gate))) return
   } else if (storyRole(m)!=='assistant' || !c.gate.after(m)) return
   c.revision++; c.forced = true; queue(c)
 })
-for (const event of ['MESSAGE_EDITED','MESSAGE_SWIPED','SWIPE_EDITED']) spindle.on(event,editEvent(event))
 
 function consume(c: Chat, generation: string) {
   const version = c.offered.get(generation)
@@ -340,21 +361,22 @@ function consume(c: Chat, generation: string) {
 }
 const generationStarted = chatEvent(async(c,p) => {
   const id=text(p.generationId)
-  if (!id || !account(c.uid).settings.enabled || p.generationType === 'quiet' || !(await checkGate(c))) return
-  await c.studio.start(p)
+  if (!id || !account(c.uid).settings.enabled || p.generationType === 'quiet') return
+  if (await checkGate(c)) await c.studio.start(p)
   c.starts.add(id)
   if (c.starts.size > 64) c.starts.delete(c.starts.values().next().value!)
   consume(c,id)
 })
 const generationEnded = chatEvent(async(c,p) => {
-  if (p.generationType==='quiet' || !(await checkGate(c))) return
+  if (p.generationType==='quiet') return
+  const armed=await checkGate(c)
+  if (armed) void c.studio.end(p,()=>load(c)).catch(report)
   const settings=account(c.uid).settings
   const generation = text(p.generationId)
   c.starts.delete(generation)
   if (p.error) c.offered.delete(generation)
   else consume(c,generation)
-  if (!scansEnabled(settings) || p.error || p.cancelled || p.aborted || p.generationType === 'impersonate' || !validId(p.messageId) || !(await committedReply(spindle,c.id,c.gate,p.messageId,p.content))) { c.studio.stop(generation); return }
-  c.studio.end(p)
+  if (!armed || !scansEnabled(settings) || p.error || p.cancelled || p.aborted || p.extensionId || !['normal','continue','regenerate','swipe'].includes(text(p.generationType)) || !validId(p.messageId) || !(await committedReply(spindle,c.id,c.gate,p.messageId,p.content))) return
   if (p.generationType === 'continue' || p.generationType === 'regenerate' || p.generationType === 'swipe') {
     if (settings.scanOnEdit) { c.revision++; c.forced = true; queue(c) }
   } else if (validId(p.messageId)) {
@@ -374,18 +396,23 @@ async function intercept(messages: LlmMessageDTO[], ctx: InterceptorContextDTO) 
     const owner = byChat.get(ctx.chatId)
     if (owner && owner.uid !== ctx.userId) return messages
     const a=account(ctx.userId), settings=a.settings, c = getChat(a,ctx.chatId)
-    if (!settings.enabled || !settings.autoInject || ctx.signal?.aborted || ctx.generationType === 'quiet') return messages
-    // No storage or LLM call on the prompt path. A cold chat warms asynchronously.
-    if (!c.state || !c.gate.armed) { void a.ready.then(() => checkGate(c)).catch(report); return messages }
+    if (!spindle.permissions.has('chats') || !settings.enabled || !settings.autoInject || ctx.signal?.aborted || ctx.generationType === 'quiet') return messages
+    // A selector, draft or prompt is not a saved turn. Use only the verified
+    // cache here; chat selection and saved message events warm it.
+    if (!c.state) return messages
     const values = c.values!
     const claimedElsewhere = !ctx.isDryRun && [...c.offered].some(([generation,version]) => generation !== ctx.generationId && version === c.stagedVersion)
     const staged = settings.cyoa.enabled && spindle.permissions.has('generation') && !claimedElsewhere ? c.state.cyoa.staged : []
-    const duplicate = messages.some(m => contentText(m).includes(TRACKER_SENTINEL))
-    // A macro can already supply the block. Do not insert it twice, but deliver
-    // a standalone private note if the user has preparations to commit.
-    if (duplicate && !staged.length) return messages
+    // Macros have already resolved. Treat an explicitly placed brief as a block,
+    // including in full mode. Check cards separately so a brief never suppresses them.
+    const blocks = messages.filter(m => !m.__isChatHistory && typeof m.sourceIndexInChat !== 'number').map(contentText)
+    const fullPlaced = blocks.some(block => block.includes(TRACKER_SENTINEL))
+    const briefPlaced = blocks.some(block => block.includes(BRIEF_SENTINEL))
+    // In legacy full mode a preset with the full block controls its own card instructions.
+    const presetControlsCards = fullPlaced && settings.promptOutput === 'full'
     const note = staged.length ? `Private Li-Tracker note: apply these preparations now. Do not quote this note.\n${staged.map(p => `- ${p.title.replace(/\s+/g,' ')} (cost ${p.cost})`).join('\n')}` : ''
-    const parts = [duplicate ? '' : values.li_tracker, duplicate || (values.li_cyoa && messages.some(m => contentText(m).includes(values.li_cyoa))) ? '' : values.li_cyoa,note].filter(Boolean)
+    const parts = [fullPlaced || briefPlaced ? '' : values.li_tracker,
+      presetControlsCards || blocks.some(block => block.includes(values.li_cyoa)) ? '' : values.li_cyoa, note].filter(Boolean)
     if (!parts.length) return messages
     if (staged.length && ctx.generationId && !ctx.isDryRun && spindle.permissions.has('generation')) {
       c.offered.set(ctx.generationId,c.stagedVersion)
@@ -400,8 +427,15 @@ async function intercept(messages: LlmMessageDTO[], ctx: InterceptorContextDTO) 
     return { messages:[...messages.slice(0,index),{role:'system' as const,content:parts.join('\n\n')},...messages.slice(index)], breakdown:[{messageIndex:index,name:'Li-Tracker'}] }
   } catch (e) { report(e); return messages }
 }
-let generationHooks: (()=>void)[] = [], interceptorHook: (()=>void) | undefined
+let chatHooks:(()=>void)[]=[], generationHooks: (()=>void)[] = [], interceptorHook: (()=>void) | undefined
 function syncHooks() {
+  // 1.3 rejects subscriptions when their permission is absent. Subscribe again on grant.
+  if (spindle.permissions.has('chats')) {
+    if (!chatHooks.length) chatHooks=[spindle.on('CHAT_CHANGED',chatEvent(async (c,p)=>{
+      if (!p.reattributedUserMessages) return // Selecting a persona is not input.
+      c.revision++; c.lastInput=undefined; c.gate.reset(); gateChanged(c); await checkGate(c)
+    })),spindle.on('MESSAGE_SENT',messageSent),spindle.on('MESSAGE_DELETED',messageDeleted),...['MESSAGE_EDITED','MESSAGE_SWIPED','SWIPE_EDITED'].map(event=>spindle.on(event,editEvent(event)))]
+  } else {chatHooks.forEach(fn=>fn());chatHooks=[]}
   if (spindle.permissions.has('generation')) {
     if (!generationHooks.length) generationHooks = [spindle.on('GENERATION_STARTED',generationStarted),spindle.on('GENERATION_ENDED',generationEnded),spindle.on('GENERATION_STOPPED',generationStopped)]
   } else { generationHooks.forEach(fn => fn()); generationHooks = [] }
@@ -412,16 +446,18 @@ syncHooks()
 spindle.permissions.onChanged(({permission,granted}) => {
   void startup.then(async () => {
     syncHooks()
-    if (!granted && ['generation','interceptor','chat_mutation','chats'].includes(permission)) {
+    if (!granted && ['generation','interceptor','chat_mutation','chats','image_gen','images'].includes(permission)) {
       for (const a of accounts.values()) for (const c of a.chats.values()) {
-        c.revision++; c.studio.invalidate()
+        c.studio.invalidate()
+        if (!['images','image_gen'].includes(permission)) c.revision++
         if (permission==='chat_mutation' || permission==='chats') { c.gate.reset(); refreshMacros(c); c.turns.clear(); c.forced=false; c.full=false }
-        if (permission !== 'chat_mutation') { c.offered.clear(); c.starts.clear() }
+        if (permission==='generation' || permission==='interceptor' || permission==='chats') { c.offered.clear(); c.starts.clear() }
       }
     }
     for (const a of accounts.values()) {
       if (permission === 'chats' && granted && a.active === null) a.active = undefined
       await findActive(a)
+      if (granted && (permission==='chats' || permission==='chat_mutation') && a.active) await checkGate(getChat(a,a.active))
       publish(a)
     }
   }).catch(report)
@@ -454,9 +490,15 @@ async function frontend(payload: unknown, uid: string, session?: string) {
     const pending = a.settingsWrites.then(async () => {
       const next = settingsPatch(a.settings,message.settings)
       await spindle.userStorage.setJson('settings.json',next,{userId:uid})
-      a.settings = next; a.revision++
+      // A format-only edit changes cached reply text, not the inputs to any
+      // running scan or illustration. Do not cancel a request or schedule a retry.
+      const outputOnly = Object.keys(obj(message.settings)).every(k => k === 'promptOutput')
+      a.settings = next
+      if (!outputOnly) a.revision++
       for (const c of a.chats.values()) {
-        refreshMacros(c); c.studio.invalidate()
+        refreshMacros(c)
+        if (outputOnly) continue
+        c.studio.invalidate()
         if (!scansEnabled(next)) { clearTimeout(c.timer); c.timer = undefined; c.turns.clear(); c.forced = false; c.full = false }
       }
       publish(a)
@@ -478,9 +520,13 @@ async function frontend(payload: unknown, uid: string, session?: string) {
       await mutate(c,async (old,setGuard) => {
         if (!spindle.permissions.has('chats') || (await spindle.chats.get(c.id,uid))?.id !== c.id || a.selection !== selection || a.active !== c.id) throw new Error('Cannot verify the active chat.')
         const next = applyCorrection(old,a.settings,message)
-        const stamp = await correctionStamp(spindle,c.id,a.settings.scanDepth)
+        let prior=c.correctionGuard
+        const stamp = message.operation==='unlock' ? null : await correctionStamp(spindle,c.id,a.settings.scanDepth)
+        // Old guards used a different projection. Compare old evidence before
+        // translating the stamp, so the next edit does not drop other targets.
+        if (stamp && prior?.stamp && !prior.stamp.version && await unchangedEvidence(spindle,c.id,prior,[],true,a.settings.scanDepth)) prior={...prior,stamp}
         if ((await spindle.chats.getActive(uid))?.id !== c.id || !spindle.permissions.has('chats') || a.selection !== selection || a.active !== c.id || settings !== a.settings) throw new Error('The active chat, access, or tracker settings changed. Reopen the record.')
-        setGuard(markCorrection(c.correctionGuard,stamp,message,old,next))
+        setGuard(markCorrection(prior,stamp,message,old,next))
         c.revision++; c.studio.invalidate()
         return {...next,updatedAt:Date.now()}
       })
@@ -490,7 +536,7 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   await findActive(a)
   const c = a.active ? getChat(a,a.active) : undefined
   if (message.type === 'get_state') {
-    if (c && spindle.permissions.has('chats')) await Promise.all([checkGate(c),c.studio.load()])
+    if (c && spindle.permissions.has('chats')) await loadPanel(c)
     publish(a,session); return
   }
   if (message.type === 'illustration_control') {
@@ -517,27 +563,29 @@ async function frontend(payload: unknown, uid: string, session?: string) {
         : prompt
       checkScope()
       let result
-      if (message.imageId) result=await c.studio.manual(imagePrompt,message.profileId || '',message.revision || '',message.imageId)
+      if (message.imageId) result=await c.studio.manual(imagePrompt,message.profileId || '',message.revision || '',message.imageId,()=>{checkScope();if (a.active!==c.id) throw new Error('The active chat changed.')})
       else {
         const conn=image.connectionId ? await spindle.imageGen.getConnection(image.connectionId,uid) : (await spindle.imageGen.listConnections(uid)).find(x=>x.is_default)
         if (!conn) throw new Error('Select an available image connection.')
         if (a.active!==c.id || c.studio.view?.reference) throw new Error('The active chat or reference changed.')
         checkScope()
-        result=await spindle.imageGen.generate({prompt:imagePrompt,connection_id:conn.id,model:image.model || undefined,userId:uid,owner_chat_id:c.id,includeDataUrl:false,parameters:{...legacyManualParameters(conn),size:image.size,quality:image.quality,style:image.style,n:image.count}})
+        result=await spindle.imageGen.generate({prompt:imagePrompt,connection_id:conn.id,model:image.model || undefined,userId:uid,owner_chat_id:c.id,includeDataUrl:false,parameters:manualImageParameters(conn,image)})
       }
-      if (result.imageId) await c.studio.saveManual(result.imageId,imagePrompt)
-      send(uid,{type:'image_result',requestId,imageId:result.imageId ?? null,imageUrl:result.imageUrl ?? result.imageDataUrl ?? null,error:result.imageUrl || result.imageId || result.imageDataUrl ? null : 'No image was returned.'},session)
+      if (!validId(result.imageId)) throw new Error('The host did not save an image.')
+      await c.studio.saveManual(result.imageId,imagePrompt)
+      send(uid,{type:'image_result',requestId,imageId:result.imageId,imageUrl:`/api/v1/image-gen/results/${result.imageId}`,error:null},session)
     } catch { send(uid,{type:'image_result',requestId,imageId:null,imageUrl:null,error:'Image not saved. Check the current chat, profile, model, reference and permissions. The request was not retried.'},session) }
     return
   }
   if (!c) throw new Error('Open a chat first.')
   switch (message.type) {
     case 'rescan':
+      if (message.chatId!==undefined && message.chatId!==c.id) throw new Error('The active chat changed. Reopen the tracker before scanning.')
       if (!(await checkGate(c))) { publish(a,session); return }
       if (!(await committedReply(spindle,c.id,c.gate))) throw new Error('Waiting for the first assistant reply.')
       if (!settings.enabled) throw new Error('Enable Li-Tracker before scanning.')
-      if (!scansEnabled(settings)) break
-      c.studio.invalidate(); c.forced = true; c.full ||= message.full !== false; queue(c,0); break
+      if (!scansEnabled(settings) || a.active!==c.id) break
+      c.forced = true; c.full ||= message.full !== false; queue(c,0); break
     case 'reset_state':
       await c.studio.control({type:'illustration_control',chatId:c.id,action:'pause'}); c.revision++; c.stagedVersion++; c.turns.clear(); c.lastInput = undefined; c.scans = 0; c.forced = false; c.full = false
       clearTimeout(c.timer); c.timer = undefined
@@ -572,7 +620,8 @@ async function frontend(payload: unknown, uid: string, session?: string) {
 }
 spindle.onFrontendMessage((payload,uid,session) => {
   void startup.then(() => frontend(payload,uid,session)).catch(e => {
-    report(e); if (uid) send(uid,{type:'error',message:errorText(e)},session)
+    report(e)
+    if (uid) send(uid,{type:'error',message:errorText(e)},session)
   })
 })
 void startup.then(() => spindle.log.info('[Li-Tracker] Backend ready.')).catch(report)

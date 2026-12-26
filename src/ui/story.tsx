@@ -31,7 +31,7 @@ function BondCard({ bond: b }: {bond: Relationship}) {
     <div class="lit-bond-foot"><p class="lit-bond-note">{b.note}</p><Spark history={b.history} /></div>
   </article>
 }
-export function Bonds({ state }: {state: TrackerState; send?: Send}) {
+export function Bonds({ state }: {state: TrackerState}) {
   return state.relationships.length ? <div class="lit-story-grid">{state.relationships.map(b => <BondCard key={b.id} bond={b} />)}</div> : <Empty title="No bonds yet" hint="Relationships appear after a scan finds a connection." />
 }
 /** Do not put hidden text into the DOM, including progress labels and titles. */
@@ -72,7 +72,7 @@ function LastChoice({ state }: {state: TrackerState}) {
 export function visibleLedgerPlots(state:TrackerState, guard:boolean) {
   return state.ledger.revealedPlots.flatMap(id=>{
     const plot = state.plots.find(p=>p.id === id)
-    return guard && plot && !plot.revealed ? [] : [plot?.title ?? id]
+    return guard && !plot?.revealed ? [] : [plot?.title ?? id]
   })
 }
 export function Ledger({ state, settings }: {state: TrackerState; settings:Settings}) {

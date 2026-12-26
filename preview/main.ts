@@ -1,6 +1,8 @@
 // Local, in-memory host. Never connects to Lumiverse or to a provider.
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { setup } from '../src/frontend'
+import { applyCorrection } from '../src/corrections'
+import { writerBrief } from '../src/backend/brief'
 import type { IllustrationView } from '../src/illustrations'
 import { DEFAULT_SETTINGS, emptyState, type BackendMessage, type FrontendMessage } from '../src/shared'
 const $ = <T extends HTMLElement = HTMLElement>(q:string) => document.querySelector<T>(q)!
@@ -43,9 +45,9 @@ $('#close').onclick=()=>show(false)
 document.onkeydown=e=>{if(e.key==='Escape' && !journal.hidden) show(false)}
 draft.onfocus = draft.onblur = () => queueMicrotask(()=>keyboardListeners.forEach(fn=>fn()))
 const push = (v:BackendMessage) => backendListeners.forEach(fn=>fn(v))
-const permissions={ui_panels:!query.has('no-panels'),generation:true,image_gen:true,images:true}
+const permissions={chats:true,ui_panels:!query.has('no-panels'),generation:true,image_gen:true,images:true}
 const studio: IllustrationView = {enabled:false,every:4,used:0,last:'Off. No automatic requests.',profile:null,reference:null,gallery:[]}
-const snapshot=()=>push({type:'state',state,settings,studio,chatId,hasUser:true,permissions})
+const snapshot=()=>push({type:'state',state,settings,writerBrief:writerBrief(state,settings),studio,chatId,hasUser:true,permissions})
 const ctx = {
   ui:{
     mount:()=>$('#dock').appendChild(document.createElement('div')),
@@ -65,7 +67,12 @@ const ctx = {
   sendToBackend:(m:FrontendMessage)=>{
     if(m.type==='get_state') snapshot()
     else if(m.type==='save_settings'){settings={...settings,...m.settings};snapshot()}
-    else if(m.type==='update_state'){state={...state,...m.patch};snapshot()}
+    else if(m.type==='correct_record'){
+      let error: string | null = null
+      try { state=applyCorrection(state,settings,m); snapshot() }
+      catch (e) { error=e instanceof Error ? e.message : 'Correction failed.' }
+      push({type:'correction_result',chatId:m.chatId,requestId:m.requestId,error})
+    }
     else if(m.type==='list_options') push({type:'options',options:{connections:[],imageConnections:[],imageGenAvailable:false}})
     else if(m.type==='illustration_control' && m.chatId===chatId && m.action==='interval' && m.every && m.every>=1 && m.every<=50){studio.every=m.every;snapshot()}
   },

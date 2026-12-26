@@ -1,15 +1,14 @@
 import { DEFAULT_SETTINGS, emptyState, type Settings, type TrackerState } from '../shared'
 
-export type Dict = Record<string, unknown>
-export const obj = (v: unknown): Dict => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Dict : {}
-export const text = (v: unknown, fallback = '') => typeof v === 'string' ? v.trim().slice(0, 4000) : typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) ? String(v) : fallback
+import { identity, obj, slug, text, type Dict } from './record-keys'
+import { loadRules, omitCorrectedInput, visibleRevealLinks } from './correction-rules'
+export { obj, slug, text, type Dict } from './record-keys'
 export const num = (v: unknown) => typeof v === 'number' || (typeof v === 'string' && v.trim()) ? Number(v) : NaN
 export const int = (v: unknown, old: number, min = 0, max = 100) => Number.isFinite(num(v)) ? Math.min(max, Math.max(min, Math.round(num(v)))) : old
 const bool = (v: unknown, old: boolean) => typeof v === 'boolean' ? v : old
 const one = <T extends string>(v: unknown, old: T, options: readonly T[]): T => options.includes(v as T) ? v as T : old
 const list = (v: unknown): unknown[] => Array.isArray(v) ? v : []
 const names = (v: unknown) => [...new Set((Array.isArray(v) ? v : text(v).split(/[,;]/)).map(x => text(x)).filter(x => x && !/^none$/i.test(x)))].slice(0, 100)
-export const slug = (v: unknown) => text(v).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 100)
 const weatherKinds = ['clear','partly','cloudy','rain','storm','snow','fog','wind','heat','cold'] as const
 const times = ['morning','afternoon','evening','night','unknown'] as const
 const tensions = ['low','medium','high'] as const
@@ -25,6 +24,7 @@ export function settingsPatch(old: Settings, patch: unknown): Settings {
     scanDepth: int(p.scanDepth, old.scanDepth, 1, 1000), scanEvery: int(p.scanEvery, old.scanEvery, 1, 1000),
     fullRescanEvery: int(p.fullRescanEvery, old.fullRescanEvery, 0, 1000), scanOnEdit: bool(p.scanOnEdit, old.scanOnEdit),
     tokenBudget: int(p.tokenBudget, old.tokenBudget, 256, 100000), trackers, spoilerGuard: bool(p.spoilerGuard, old.spoilerGuard),
+    promptOutput: one(p.promptOutput, old.promptOutput, ['full','brief']),
     autoInject: bool(p.autoInject, old.autoInject), injectDepth: int(p.injectDepth, old.injectDepth, 0, 1000), weatherWidget: bool(p.weatherWidget, old.weatherWidget),
     cyoa: { enabled: bool(c.enabled, old.cyoa.enabled), major: bool(c.major, old.cyoa.major), style: one(c.style, old.cyoa.style, ['single','multi']), count: int(c.count, old.cyoa.count, 2, 4), flavor: one(c.flavor, old.cyoa.flavor, ['generic','rpg','dating','vn']) },
     imageGen: { connectionId: connection(i.connectionId, old.imageGen.connectionId), model: text(i.model, old.imageGen.model), size: text(i.size, old.imageGen.size), quality: text(i.quality, old.imageGen.quality), style: text(i.style, old.imageGen.style), count: int(i.count, old.imageGen.count, 1, 10), enhancePrompt: bool(i.enhancePrompt, old.imageGen.enhancePrompt) },
@@ -48,7 +48,6 @@ function rows<T extends {id: string}>(old: T[], value: unknown, key: (o: Dict) =
   }
   return [...(replace && invalid ? new Map([...previous, ...next]) : next).values()]
 }
-const key = (...keys: string[]) => (o: Dict) => keys.every(k => text(o[k])) ? slug(keys.map(k => text(o[k])).join('-')) : ''
 const scalar = (v: unknown): v is string | number | boolean => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))
 const stat = (o: Dict, id: string, p?: TrackerState['stats'][number]) => {
   const max = Number.isFinite(num(o.max)) && num(o.max) > 0 ? num(o.max) : p?.max
@@ -58,7 +57,7 @@ const stat = (o: Dict, id: string, p?: TrackerState['stats'][number]) => {
 
 /** Scans upsert supplied records. A UI patch may explicitly replace lists. Ledger history is append-only. */
 export function mergeState(old: TrackerState, input: unknown, settings = DEFAULT_SETTINGS, mode: 'scan' | 'patch' | 'stored' = 'scan'): TrackerState {
-  const o = obj(input), t = mode === 'stored' ? DEFAULT_SETTINGS.trackers : settings.trackers
+  const o = mode === 'scan' ? omitCorrectedInput(old,obj(input)) : obj(input), t = mode === 'stored' ? DEFAULT_SETTINGS.trackers : settings.trackers
   const s = obj(o.scene), l = obj(o.ledger), c = obj(o.cyoa)
   const next = { ...old, scene: { ...old.scene }, ledger: { ...old.ledger }, cyoa: { ...old.cyoa } }
   const replace = mode !== 'scan'
@@ -71,19 +70,19 @@ export function mergeState(old: TrackerState, input: unknown, settings = DEFAULT
     next.scene.weather = text(s.weather, old.scene.weather)
     next.scene.weatherKind = one(s.weatherKind, old.scene.weatherKind, weatherKinds)
   }
-  if (t.outfits) next.outfits = rows(old.outfits, o.outfits, key('character'), (x,id,p) => ({ id, character: text(x.character,p?.character), look: text(x.look,p?.look), description: text(x.description,p?.description) }), replace)
-  if (t.relationships) next.relationships = rows(old.relationships, o.relationships, key('from','to'), (x,id,p) => {
+  if (t.outfits) next.outfits = rows(old.outfits, o.outfits, identity('outfits'), (x,id,p) => ({ id, character: text(x.character,p?.character), look: text(x.look,p?.look), description: text(x.description,p?.description) }), replace)
+  if (t.relationships) next.relationships = rows(old.relationships, o.relationships, identity('relationships'), (x,id,p) => {
     const bond = int(x.bond,p?.bond ?? 0)
     const history = mode === 'stored' ? list(x.history).filter(v => Number.isFinite(num(v))).map(v => int(v,0)) : [...(p?.history ?? [])]
     if (history.at(-1) !== bond) history.push(bond)
     return { id, from: text(x.from,p?.from), to: text(x.to,p?.to), stage: text(x.stage,p?.stage), bond, trust: int(x.trust,p?.trust ?? 0), arousal: int(x.arousal,p?.arousal ?? 0), mood: text(x.mood,p?.mood), tension: one(x.tension,p?.tension ?? 'low',tensions), note: text(x.note,p?.note), history: history.slice(-12) }
   }, replace)
-  if (t.secrets) next.secrets = rows(old.secrets, o.secrets, key('holder','topic'), (x,id,p) => ({ id, holder: text(x.holder,p?.holder), topic: text(x.topic,p?.topic), knows: x.knows === undefined ? p?.knows ?? [] : names(x.knows), unaware: x.unaware === undefined ? p?.unaware ?? [] : names(x.unaware), detail: text(x.detail,p?.detail), revealed: bool(x.revealed,p?.revealed ?? false) }), replace)
-  if (t.stats) next.stats = rows(old.stats, o.stats, key('label'), stat, replace)
-  if (t.personaStats) next.personaStats = rows(old.personaStats, o.personaStats, key('label'), stat, replace)
-  if (t.npcs) next.npcs = rows(old.npcs, o.npcs, key('name'), (x,id,p) => ({ id, name: text(x.name,p?.name), role: text(x.role,p?.role), description: text(x.description,p?.description), status: text(x.status,p?.status), firstSeen: text(x.firstSeen,p?.firstSeen) }), replace)
-  if (t.plots) next.plots = rows(old.plots, o.plots, key('title'), (x,id,p) => ({ id, title: text(x.title,p?.title), detail: text(x.detail,p?.detail), unlock: text(x.unlock,p?.unlock), progress: int(x.progress,p?.progress ?? 0), revealed: (p?.revealed ?? false) || bool(x.revealed,false) }), replace)
-  if (t.motives) next.motives = rows(old.motives, o.motives, key('who','wants'), (x,id,p) => ({ id, who: text(x.who,p?.who), wants: text(x.wants,p?.wants), why: text(x.why,p?.why), status: text(x.status,p?.status) }), replace)
+  if (t.secrets) next.secrets = rows(old.secrets, o.secrets, identity('secrets'), (x,id,p) => ({ id, holder: text(x.holder,p?.holder), topic: text(x.topic,p?.topic), knows: x.knows === undefined ? p?.knows ?? [] : names(x.knows), unaware: x.unaware === undefined ? p?.unaware ?? [] : names(x.unaware), detail: text(x.detail,p?.detail), revealed: bool(x.revealed,p?.revealed ?? false) }), replace)
+  if (t.stats) next.stats = rows(old.stats, o.stats, identity('stats'), stat, replace)
+  if (t.personaStats) next.personaStats = rows(old.personaStats, o.personaStats, identity('personaStats'), stat, replace)
+  if (t.npcs) next.npcs = rows(old.npcs, o.npcs, identity('npcs'), (x,id,p) => ({ id, name: text(x.name,p?.name), role: text(x.role,p?.role), description: text(x.description,p?.description), status: text(x.status,p?.status), firstSeen: text(x.firstSeen,p?.firstSeen) }), replace)
+  if (t.plots) next.plots = rows(old.plots, o.plots, identity('plots'), (x,id,p) => ({ id, title: text(x.title,p?.title), detail: text(x.detail,p?.detail), unlock: text(x.unlock,p?.unlock), progress: int(x.progress,p?.progress ?? 0), revealed: (p?.revealed ?? false) || bool(x.revealed,false) }), replace)
+  if (t.motives) next.motives = rows(old.motives, o.motives, identity('motives'), (x,id,p) => ({ id, who: text(x.who,p?.who), wants: text(x.wants,p?.wants), why: text(x.why,p?.why), status: text(x.status,p?.status) }), replace)
   if (t.ledger) {
     const flags = { ...old.ledger.flags }
     for (const [rawKey,v] of Object.entries(obj(l.flags))) {
@@ -104,6 +103,7 @@ export function mergeState(old: TrackerState, input: unknown, settings = DEFAULT
   if (mode === 'stored') next.ledger.revealedPlots = [...new Set(list(l.revealedPlots).map(v => text(v)).filter(Boolean))]
   else if (t.ledger && t.plots) {
     next.ledger.revealedPlots = [...new Set([...old.ledger.revealedPlots, ...names(l.revealedPlots).map(v => next.plots.find(p => slug(p.title) === slug(v))?.id ?? slug(v)).filter(Boolean), ...next.plots.filter(p => p.revealed).map(p => p.id)])]
+    next.ledger.revealedPlots = visibleRevealLinks(next,next.ledger.revealedPlots)
     next.plots = next.plots.map(p => !p.revealed && next.ledger.revealedPlots.some(v => v === p.id || slug(v) === slug(p.title)) ? { ...p, revealed: true } : p)
   }
   if (replace && (mode === 'stored' || settings.cyoa.enabled) && Array.isArray(c.staged)) {
@@ -123,7 +123,8 @@ export function mergeState(old: TrackerState, input: unknown, settings = DEFAULT
 export function loadState(chatId: string, raw: unknown): TrackerState {
   const out = mergeState(emptyState(chatId), raw, DEFAULT_SETTINGS, 'stored')
   const o = obj(raw), s = obj(o.scan), counter = (v: unknown) => int(v, 0, 0, Number.MAX_SAFE_INTEGER)
-  return { ...out, updatedAt: counter(o.updatedAt), messageCount: counter(o.messageCount), scan: {
+  const rules = o.chatId === chatId ? loadRules(o.corrections,out) : []
+  return { ...out, ...(rules.length && {corrections:rules}), updatedAt: counter(o.updatedAt), messageCount: counter(o.messageCount), scan: {
     lastAt: counter(s.lastAt), durationMs: counter(s.durationMs), model: text(s.model), error: text(s.error) || null, full: bool(s.full, false), messages: counter(s.messages),
   } }
 }

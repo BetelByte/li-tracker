@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState } from 'preact/hooks'
 import type { CorrectionResult, FrontendMessage, Settings, TrackerState } from '../shared'
-import { correctionDefaults, correctionEnabled, correctionFields, correctionRows, type CorrectionCommand, type CorrectionSection } from '../corrections'
+import { correctionDefaults, correctionEnabled, correctionFields, correctionRows, correctionUnlockBefore, type CorrectionCommand, type CorrectionSection } from '../corrections'
 
 const sectionsByTab: Record<string, readonly CorrectionSection[]> = {
   Scene: ['scene', 'weather', 'outfits'], Bonds: ['relationships'], Secrets: ['secrets'],
@@ -58,6 +58,9 @@ function SectionEditor({state, settings, section, result, send}: Props & {sectio
   const singleton = section === 'scene' || section === 'weather'
   const [draft, setDraft] = useState<Draft | null>(null)
   const [confirm, setConfirm] = useState(false)
+  const [permanent, setPermanent] = useState(false)
+  const [unlock, setUnlock] = useState<{id: string; before: string; label: string} | null>(null)
+  const rules = state.corrections?.filter(r => r.section === section) ?? []
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -70,22 +73,35 @@ function SectionEditor({state, settings, section, result, send}: Props & {sectio
     if (locked || !pending || result?.requestId !== pending || result.chatId !== state.chatId) return
     setPending(null)
     if (result.error !== null) { setError(result.error || 'Correction failed.'); return }
-    setDraft(null); setConfirm(false); setNotice('Correction saved.')
-  }, [locked, pending, result, state.chatId])
+    setDraft(null); setConfirm(false); setUnlock(null); setNotice(unlock ? 'Rule unlocked.' : 'Correction saved.')
+  }, [locked, pending, result, state.chatId, unlock])
 
   function begin(row?: Row) {
-    setConfirm(false); setError(''); setNotice('')
+    setConfirm(false); setPermanent(false); setError(''); setNotice('')
     setDraft(row ? {id: row.id, before: row.before, fields: {...row.fields}, title: rowTitle(row), revealedHere: row.hidden && settings.spoilerGuard}
       : {id: uuid(), before: null, fields: {...correctionDefaults(section)}, title: '', revealedHere: false})
   }
   function submit(operation: CorrectionCommand['operation']) {
-    if (!draft || pending || locked || (operation === 'delete' && (!confirm || singleton || draft.before === null))) return
+    const target = operation === 'unlock' ? unlock : draft
+    if (!target || pending || locked || (operation === 'delete' && (!confirm || target.before === null))) return
     const requestId = uuid()
     setError(''); setPending(requestId)
     const command = {type: 'correct_record', chatId: state.chatId, requestId, section, operation,
-      id: draft.id, before: draft.before, fields: operation === 'delete' ? {} : {...draft.fields}} as const satisfies CorrectionCommand
+      id: target.id, before: target.before, fields: operation === 'delete' || operation === 'unlock' ? {} : {...draft?.fields},
+      ...((permanent || singleton && operation === 'delete') && section !== 'flags' && operation !== 'unlock' ? {permanent: true} : {})} as const satisfies CorrectionCommand
     if (!send(command)) { setPending(null); setError('Could not send the correction. Try again.') }
   }
+
+  if (unlock) return <div class="lit-col">
+    <h3 class="lit-card-title">Unlock: {unlock.label}</h3>
+    <p>Allow future scans to update this record or add it again. This does not restore removed data.</p>
+    <div class="lit-row wrap">
+      <button class="lit-btn" type="button" disabled={!!pending} onClick={() => submit('unlock')}>Confirm unlock</button>
+      <button class="lit-btn" type="button" disabled={!!pending} onClick={() => {setUnlock(null); setError('')}}>Cancel</button>
+    </div>
+    {pending && <p role="status">Sending correction…</p>}
+    {error && <p role="alert">{error}</p>}
+  </div>
 
   if (!draft || locked) return <>
     {notice && <p role="status">{notice}</p>}
@@ -100,22 +116,37 @@ function SectionEditor({state, settings, section, result, send}: Props & {sectio
       </div>
     })}
     {!rows.length && <p class="lit-hint">No records.</p>}
+    {!!rules.length && <h3 class="lit-overline">Permanent rules</h3>}
+    {rules.map((r, i) => {
+      const privateLabel = settings.spoilerGuard && (section === 'secrets' || section === 'plots')
+      const label = `${r.mode === 'removed' ? 'Removed' : 'Locked'} · ${privateLabel ? `Record ${i + 1}` : r.label || `Record ${i + 1}`}`
+      return <div class="lit-row wrap between" key={r.id}>
+        <span>{label}</span>
+        <button class="lit-btn" type="button" aria-label={`Unlock: ${label}`} onClick={() => {
+          setNotice(''); setError(''); setUnlock({id: r.id, before: correctionUnlockBefore(state, section, r.id), label})
+        }}>Unlock</button>
+      </div>
+    })}
     {!singleton && <button class="lit-btn" type="button" onClick={() => begin()}>Add record</button>}
   </>
 
   const adding = draft.before === null
+  const remove = singleton ? `Clear ${section}` : 'Delete'
+  const lockChoice = !adding && section !== 'flags' && !(confirm && singleton) && <label class="lit-row"><input type="checkbox" checked={permanent} disabled={!!pending}
+    onChange={e => setPermanent(e.currentTarget.checked)} />{confirm ? 'Keep removed until unlocked' : 'Lock this record until unlocked'}</label>
   const cancel = () => { setDraft(null); setConfirm(false); setError('') }
   return <div class="lit-col">
     <h3 class="lit-card-title">{adding ? `Add record · ${names[section]}` : `Edit: ${draft.title}`}</h3>
-    {confirm ? <><p>Delete this record from this chat?</p><div class="lit-row wrap">
-      <button class="lit-btn danger" type="button" disabled={!!pending} onClick={() => submit('delete')}>Confirm delete</button>
-      <button class="lit-btn" type="button" disabled={!!pending} onClick={() => {setConfirm(false); setError('')}}>Keep record</button>
+    {confirm ? <><p>{singleton ? `${remove} and keep it clear until unlocked?` : 'Delete this record from this chat?'}</p>{lockChoice}<div class="lit-row wrap">
+      <button class="lit-btn danger" type="button" disabled={!!pending} onClick={() => submit('delete')}>{singleton ? 'Confirm clear' : 'Confirm delete'}</button>
+      <button class="lit-btn" type="button" disabled={!!pending} onClick={() => {setConfirm(false); setPermanent(false); setError('')}}>Keep record</button>
     </div></> : <form class="lit-col" onSubmit={e => {e.preventDefault(); submit(adding ? 'add' : 'edit')}}>
       {correctionFields(section).map(f => <FieldControl key={f.key} field={f} value={draft.fields[f.key] ?? ''} disabled={!!pending}
         change={value => setDraft(old => old && ({...old, fields: {...old.fields, [f.key]: value}}))} />)}
+      {lockChoice}
       <div class="lit-row wrap"><button class="lit-btn primary" type="submit" disabled={!!pending}>Save</button>
         <button class="lit-btn" type="button" disabled={!!pending} onClick={cancel}>Cancel</button>
-        {!adding && !singleton && <button class="lit-btn danger" type="button" disabled={!!pending} onClick={() => {setConfirm(true); setError('')}}>Delete</button>}
+        {!adding && <button class="lit-btn danger" type="button" disabled={!!pending} onClick={() => {setConfirm(true); setPermanent(false); setError('')}}>{remove}</button>}
       </div>
     </form>}
     {pending && <p role="status">Sending correction…</p>}

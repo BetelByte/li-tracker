@@ -1,14 +1,20 @@
 import type { SpindleAPI } from 'lumiverse-spindle-types'
-import { AUTO_CAP, COOLDOWN_MS, scenePrompt, type IllustrationView, type IllustrationControl, type ImageProfileBinding, type ImageAssetChoice } from '../illustrations'
+import { AUTO_CAP, COOLDOWN_MS, contentRevision, scenePrompt, type IllustrationView, type IllustrationControl, type ImageProfileBinding, type ImageAssetChoice } from '../illustrations'
 import type { Settings, TrackerState } from '../shared'
-import type { Turn } from './scan'
+import { obj } from './state'
+import { latestSavedUserBefore, savedUserTurn, storyRole } from './turn-gate'
 import { dispatchImage, imageChoices, profileBinding, referenceSupport } from './image-provider'
 
 const validId = (v:unknown):v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v)
-const initial = ():Book => ({enabled:false,every:4,used:0,last:'Off. No automatic requests.',profile:null,reference:null,gallery:[],cursor:-1,count:0,chargedAt:0})
-interface Book extends IllustrationView { cursor:number; count:number; chargedAt:number }
+const initial = ():Book => ({version:2,enabled:false,every:4,used:0,last:'Off. No automatic requests.',profile:null,reference:null,gallery:[],cursor:-1,count:0,chargedAt:0})
+interface Book extends IllustrationView { version?:2; cursor:number; count:number; chargedAt:number; seen?:string[] }
+interface Ticket { serial:number; target:string; content?:string; cancelled?:boolean }
+const requiredPermissions = ['generation','chats','chat_mutation','image_gen'] as const
+// During generation the host can edit a still-empty staging row. Check source
+// eligibility here without requiring final reply text until ENDED.
+const excluded = (m:Record<string,unknown>) => storyRole(m,{allowEmpty:true})!=='assistant' || !!obj(m.extra).image_gen
 export function isNormalEvent(p:Record<string,unknown>) {
-  return p.generationType === 'normal' && validId(p.generationId) && !p.isDryRun && !p.dryRun && !p.error && !p.errorCode && !p.aborted && !p.cancelled && !p.canceled && !p.backgroundSwipe && !p.extensionId
+  return p.generationType === 'normal' && validId(p.generationId) && !p.isDryRun && !p.dryRun && !p.error && !p.errorCode && !p.aborted && !p.cancelled && !p.canceled && !p.backgroundSwipe && !p.extensionId && !p.impersonateDraft && !/^(aborted|cancell?ed|failed|error)$/i.test(String(p.finish_reason ?? '')) && obj(p.stop_details).type !== 'failed'
 }
 
 /** One queue and one durable attempt ledger per host user and chat. No scheduled retries or history replay. */
@@ -19,21 +25,28 @@ export class ChatIllustrator {
   private serial = 0
   private busy = false
   private choices?:ImageAssetChoice[]
-  private starts = new Map<string,{serial:number;target:string}>()
-  private pending = new Map<string,{generation:string;content:string;serial:number}>()
+  private starts = new Map<string,Ticket>()
+  private checking = new Map<string,Ticket>()
+  private finished = new Set<string>()
+  private running?:string
   constructor(private api:SpindleAPI, private uid:string, private chat:string, private publish:()=>void, private settings:()=>Settings) {}
   private get path() { return `illustrations/${this.chat}.json` }
   get view():IllustrationView|undefined {
     if (!this.book) return undefined
     const {enabled,every,used,last,profile,reference,gallery} = this.book
-    return {enabled,every,used,last,profile,reference,gallery,choices:this.choices}
+    const missing = [...requiredPermissions.filter(p=>!this.api.permissions.has(p)), ...(reference && !this.api.permissions.has('images') ? ['images'] : [])]
+    const after=this.book.chargedAt+COOLDOWN_MS
+    const progress=`${Math.max(1,every-this.book.count)} eligible replies until the next interval.`
+    const readiness = !this.settings().enabled ? 'Tracking is off.' : missing.length ? `Missing permissions: ${missing.join(', ')}.` : !profile ? 'Bind an image profile first.' : !enabled ? 'Automatic requests are off.' : this.running ?? `Armed. ${progress}${after>Date.now() ? ` Cooldown ends at ${new Date(after).toISOString().slice(11,19)} UTC.` : ''}`
+    return {enabled,every,used,last,profile,reference,gallery,choices:this.choices,readiness}
   }
   load() {
     return this.loading ??= this.api.userStorage.exists(this.path,this.uid).then(exists=>exists ? this.api.userStorage.getJson<Book>(this.path,{userId:this.uid}) : null).then(raw=>{
       // A damaged record must never fall back to fresh, automatic spending.
       if (!raw) this.book = initial()
-      else if (typeof raw.enabled !== 'boolean' || !Number.isInteger(raw.used) || raw.used<0 || raw.used>AUTO_CAP || !Number.isInteger(raw.every) || raw.every<1 || raw.every>50 || !Number.isInteger(raw.cursor) || !Number.isInteger(raw.count) || !Number.isFinite(raw.chargedAt) || !Array.isArray(raw.gallery) || (raw.enabled && !validId(raw.profile?.id))) throw new Error('Invalid illustration record. Automatic requests are blocked.')
-      else this.book = raw
+      else if (typeof raw.enabled !== 'boolean' || !Number.isInteger(raw.used) || raw.used<0 || raw.used>AUTO_CAP || !Number.isInteger(raw.every) || raw.every<1 || raw.every>50 || !Number.isInteger(raw.cursor) || !Number.isInteger(raw.count) || !Number.isFinite(raw.chargedAt) || !Array.isArray(raw.gallery) || (raw.seen!==undefined && (!Array.isArray(raw.seen) || !raw.seen.every(validId))) || (raw.enabled && !validId(raw.profile?.id))) throw new Error('Invalid illustration record. Automatic requests are blocked.')
+      else if (raw.version!==2) this.book={...raw,version:2,enabled:false,count:0,last:'Review automatic images: prompts can now use visible action from the reply. Confirm the destination and enable again.'}
+      else this.book = { ...raw, last: /^(Queued|Generating):/.test(raw.last) ? 'Interrupted: the last reserved attempt was not retried.' : raw.last }
     }).catch(e=>{ this.loading=undefined; throw e })
   }
   private change(fn:(b:Book)=>Book|Promise<Book>) {
@@ -46,8 +59,8 @@ export class ChatIllustrator {
     })
     this.writes = task.catch(()=>{}); return task
   }
-  invalidate() { this.serial++; this.starts.clear(); this.pending.clear() }
-  private allowed() { return this.settings().enabled && (['image_gen','chats','chat_mutation','generation'] as const).every(p=>this.api.permissions.has(p)) }
+  invalidate() { this.serial++; this.starts.clear() }
+  private allowed() { return this.settings().enabled && requiredPermissions.every(p=>this.api.permissions.has(p)) }
   private async owned() {
     if (!this.api.permissions.has('chats') || (await this.api.chats.get(this.chat,this.uid))?.id !== this.chat) throw new Error('Cannot verify the chat owner.')
   }
@@ -94,64 +107,107 @@ export class ChatIllustrator {
     // 1.3.0 stages an empty normal reply, then emits MESSAGE_EDITED as it finalizes it.
     // Other start shapes (including edit-and-send and extension-owned placeholders) are not eligible.
     if (!isNormalEvent(p) || !validId(p.targetMessageId) || p.targetSwipeId!==0 || !this.allowed()) return
-    this.starts.set(String(p.generationId),{serial:this.serial,target:p.targetMessageId})
+    const id=String(p.generationId)
+    if (this.finished.has(id) || this.starts.has(id)) return
+    this.starts.set(id,{serial:this.serial,target:p.targetMessageId})
     if (this.starts.size>32) this.starts.delete(this.starts.keys().next().value!)
     await this.load()
   }
   staging(id:unknown) { return [...this.starts.values()].some(s=>s.target===id) }
-  stop(id:string) { this.starts.delete(id); for(const [key,p] of this.pending) if(p.generation===id) this.pending.delete(key) }
-  end(p:Record<string,unknown>) {
-    const gen=String(p.generationId), start=this.starts.get(gen); this.starts.delete(gen)
-    if (!start || start.target!==p.messageId || start.serial!==this.serial || !isNormalEvent(p) || !validId(p.messageId) || typeof p.content!=='string' || !p.content.trim() || !this.allowed() || !this.book?.enabled) return
-    this.pending.set(p.messageId,{serial:start.serial,generation:gen,content:p.content}); if(this.pending.size>100) this.pending.delete(this.pending.keys().next().value!)
+  private terminal(generation:string) {
+    this.finished.add(generation)
+    if (this.finished.size>256) this.finished.delete(this.finished.values().next().value!)
   }
-  /** Called after a successful ordinary scan, never after forced/edit scans. Match committed content and selected swipe. */
-  async scanned(state:TrackerState,turns:Turn[],counted:readonly string[]) {
-    const matched = turns.filter(t=>{const p=this.pending.get(t.id); return p && counted.includes(t.id) && p.serial===this.serial && t.role==='assistant' && p.content===t.content && (t.swipe_id??0)===0 && Number.isSafeInteger(t.index_in_chat)})
-    for (const id of counted) this.pending.delete(id)
-    if (!matched.length) return
-    const serial=this.serial, prompt=scenePrompt(state,this.settings())
-    let run: {profile:ImageProfileBinding; reference:string|null}|undefined
-    await this.change(b=>{
-      if (!b.enabled || !b.profile || !this.allowed() || serial!==this.serial) return b
-      const fresh=matched.filter(t=>t.index_in_chat!>b.cursor)
-      if (!fresh.length) return b
-      const now=Date.now(), count=b.count+fresh.length, next={...b,cursor:Math.max(...fresh.map(t=>t.index_in_chat!)),count}
-      if (count<b.every) return {...next,last:`Waiting: ${count} of ${b.every} new replies.`}
-      next.count=0
-      if (!prompt) return {...next,last:'Skipped: no visible scene facts.'}
-      if (b.used>=AUTO_CAP) return {...next,enabled:false,last:'Paused: attempt limit reached.'}
-      if (this.busy || now-b.chargedAt<COOLDOWN_MS) return {...next,last:'Skipped: request in progress or 5-minute cooldown.'}
-      run={profile:b.profile,reference:b.reference?.id??null}
-      // Reserve before RPC, even if the worker dies or a response is lost.
-      return {...next,used:b.used+1,chargedAt:now,last:`Reserved attempt ${b.used+1}/${AUTO_CAP}. An interrupted request is not retried.`}
-    })
-    if (!run) return
-    const {profile,reference}=run
-    this.busy=true
+  stop(generation:string) {
+    this.terminal(generation)
+    this.starts.delete(generation)
+    const ticket=this.checking.get(generation)
+    if (ticket) ticket.cancelled=true
+  }
+  messageChanged(event:string,p:Record<string,unknown>) {
+    const m=obj(p.message), id=m.id ?? p.messageId
+    // Host finalization can issue more than one edit (e.g. macro resolution).
+    // An extra-only edit after ENDED is not a new turn or a reason to cancel.
+    for (const ticket of [...this.starts.values(),...this.checking.values()]) {
+      if (ticket.target!==id) continue
+      if (event!=='MESSAGE_EDITED' || m.swipe_id!==0 || excluded(m) || (ticket.content!==undefined && m.content!==ticket.content)) ticket.cancelled=true
+    }
+  }
+  /** The public successful ENDED event follows the committed updateMessage().
+   * Check the selected row independently of scanner mode, cadence, or success.
+   * The event supplies a candidate, never permission to generate on its own. */
+  async end(p:Record<string,unknown>,loadScene:()=>Promise<TrackerState>) {
+    const generation=String(p.generationId), ticket=this.starts.get(generation)
+    this.starts.delete(generation) // claim synchronously before any storage RPC
+    if (ticket) this.terminal(generation)
+    if (!ticket || ticket.target!==p.messageId || !isNormalEvent(p) || typeof p.content!=='string' || !p.content.trim()) return
+    const messageId=ticket.target, content=p.content
+    ticket.content=content; this.checking.set(generation,ticket)
+    const current=()=>!ticket.cancelled && ticket.serial===this.serial && !!this.book?.enabled && this.allowed()
+    let reserved=false, sent=false
     try {
+      await this.load() // STARTED need not finish loading before ENDED arrives
+      if (!this.book?.enabled || this.book.seen?.includes(messageId)) return
+      if (!current()) { await this.skipped('the source, tracking or permissions changed'); return }
       await this.owned()
-      const guard=()=>{ if (serial!==this.serial || !this.book?.enabled || !this.allowed()) throw new Error('Automation was paused or the chat changed.') }
+      const rows=this.api.host?.capabilities?.['chat-lean-messages-v1']
+        ? await this.api.chat.getMessages(this.chat,{tail:32,light:true,includeExtra:true,ownMetadataOnly:true}) : await this.api.chat.getMessages(this.chat)
+      const row=rows.find(m=>m.id===messageId)
+      if (!row || row.chat_id!==this.chat || storyRole(row)!=='assistant' || row.content!==content || row.swipe_id!==0 || (row.swipes?.[0]!=null && row.swipes[0]!==content) || excluded(obj(row)) || !Number.isSafeInteger(row.index_in_chat)) {
+        await this.skipped('the finalized assistant reply is no longer visible on its original swipe'); return
+      }
+      const hasUser=rows.some(m=>savedUserTurn(this.chat,m) && m.index_in_chat<row.index_in_chat)
+      if (!hasUser && !(rows.length===32 && this.api.host?.capabilities?.['chat-lean-messages-v1'] && await latestSavedUserBefore(this.api,this.chat,row.index_in_chat))) {
+        await this.skipped('no saved user turn precedes this reply in this chat'); return
+      }
+      const scene=await loadScene(), settings=this.settings()
+      if (scene.chatId!==this.chat) throw new Error('Scene ownership mismatch.')
+      const prompt=scenePrompt(scene,settings,content), source={messageId,swipeId:row.swipe_id,revision:await contentRevision(content)}
+      const trigger='Finalized reply '+(row.index_in_chat+1)
+      let run:{profile:ImageProfileBinding;reference:string|null}|undefined
+      await this.change(b=>{
+        if (!b.enabled || !b.profile || b.seen?.includes(messageId)) return b
+        if (!current()) return {...b,last:'Skipped: the source or consent changed before reservation.'}
+        const count=b.count+1, next={...b,count,seen:[...(b.seen ?? []),messageId]}
+        if (count<b.every) return {...next,last:trigger+'. Waiting: '+count+' of '+b.every+' replies.'}
+        next.count=0
+        if (!prompt) return {...next,last:'Skipped: '+trigger+' has no usable visual facts.'}
+        if (b.used>=AUTO_CAP) return {...next,enabled:false,last:'Paused: attempt limit reached.'}
+        if (this.busy || Date.now()-b.chargedAt<COOLDOWN_MS) return {...next,last:'Skipped: '+trigger+' during an active request or 5-minute cooldown.'}
+        run={profile:b.profile,reference:b.reference?.id??null}
+        return {...next,used:b.used+1,chargedAt:Date.now(),last:'Queued: '+trigger+' reached the interval of '+b.every+'. Attempt '+(b.used+1)+'/'+AUTO_CAP+' reserved.'}
+      })
+      if (!run) return
+      reserved=true; this.busy=true
+      const {profile,reference}=run
+      const guard=()=>{if (!current() || (reference && !this.api.permissions.has('images'))) throw new Error('Consent or source changed.')}
       guard()
-      const result=await dispatchImage(this.api,this.uid,this.chat,profile,prompt,reference,guard)
+      this.running='Generating: '+trigger+' · '+(reference?'confirmed reference':'text only')+'.'
+      await this.change(b=>({...b,last:this.running!}))
+      const result=await dispatchImage(this.api,this.uid,this.chat,profile,prompt,reference,()=>{guard();sent=true})
       if (!validId(result.imageId)) throw new Error('The host did not save an image.')
-      const item={id:result.imageId,url:`/api/v1/image-gen/results/${result.imageId}`,prompt}
-      await this.change(b=>({...b,enabled:b.enabled && b.used<AUTO_CAP,gallery:[item,...b.gallery.filter(i=>i.id!==item.id)].slice(0,18),last:`Image saved. ${b.used}/${AUTO_CAP} attempts used.${b.used>=AUTO_CAP?' Paused at limit.':!b.enabled?' Automation is paused.':''}`}))
-    } catch (e) {
-      // Provider text can contain request payloads, endpoints or keys; never store it in the gallery.
-      await this.change(b=>({...b,enabled:false,last:`Paused: ${serial!==this.serial?'request superseded':'request failed; check the bound profile, model, reference and permissions'}. No retry. ${b.used}/${AUTO_CAP} attempts used.`}))
-    } finally { this.busy=false }
+      const item={id:result.imageId,url:'/api/v1/image-gen/results/'+result.imageId,prompt,source,kind:'auto' as const}
+      this.running=undefined
+      // Once dispatched, save to this book and the captured revision even after navigation.
+      await this.change(b=>({...b,enabled:b.enabled && b.used<AUTO_CAP,gallery:[item,...b.gallery.filter(i=>i.id!==item.id)],last:'Saved: '+trigger+'. '+b.used+'/'+AUTO_CAP+' attempts used.'}))
+    } catch {
+      this.running=undefined
+      await this.change(b=>({...b,enabled:ticket.serial===this.serial ? false : b.enabled,last:'Failed: '+(!current()?'source or consent changed':sent?'the provider or host did not save the image':'could not verify the chat, source, bound profile or selected reference')+'. No retry or text-only fallback.'}))
+    } finally {
+      if (reserved) {this.busy=false;this.running=undefined}
+      this.checking.delete(generation)
+    }
   }
+  private skipped(reason:string) { return this.change(b=>b.enabled ? {...b,last:'Skipped: '+reason+'. No image request.'} : b) }
   async saveManual(imageId:string,prompt:string) {
-    if (!validId(imageId)) return
-    const item={id:imageId,url:`/api/v1/image-gen/results/${imageId}`,prompt:prompt.slice(0,1600)}
-    await this.change(b=>({...b,gallery:[item,...b.gallery.filter(i=>i.id!==imageId)].slice(0,18)}))
+    if (!validId(imageId)) throw new Error('The host did not save an image.')
+    const item={id:imageId,url:'/api/v1/image-gen/results/'+imageId,prompt:prompt.slice(0,1600),kind:'manual' as const}
+    await this.change(b=>({...b,gallery:[item,...b.gallery.filter(i=>i.id!==imageId)]}))
   }
-  discard(ids:readonly string[]) { for (const id of ids) this.pending.delete(id) }
-  async manual(prompt:string,profileId:string,revision:string,imageId:string) {
+  async manual(prompt:string,profileId:string,revision:string,imageId:string,checkActive:()=>void=()=>{}) {
     await this.load(); const b=this.book!, serial=this.serial
     if (!imageId || b.reference?.id!==imageId || b.profile?.id!==profileId || b.profile?.revision!==revision) throw new Error('Reference consent changed. Review the current chat and profile.')
     await this.owned()
-    return dispatchImage(this.api,this.uid,this.chat,b.profile,prompt,imageId,()=>{if(serial!==this.serial || this.book?.reference?.id!==imageId) throw new Error('Reference consent changed.')})
+    return dispatchImage(this.api,this.uid,this.chat,b.profile,prompt,imageId,()=>{checkActive();if(serial!==this.serial || this.book?.reference?.id!==imageId || !this.api.permissions.has('images') || !this.api.permissions.has('chats')) throw new Error('Reference consent changed.')})
   }
 }

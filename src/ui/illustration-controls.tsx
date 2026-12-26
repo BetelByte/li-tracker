@@ -13,10 +13,10 @@ function hasBinding(connection: ImageConnectionOption): connection is ImageConne
 
 function ReferenceSupport({connection}: {connection: ImageConnectionOption}) {
   return <div class="lit-hint">{connection.referenceSupport != null
-    ? `Reference input: ${connection.referenceSupport}.`
+    ? `Image Studio sends the selected asset as ${connection.referenceSupport}. The endpoint and model must accept this input.`
     : connection.binding?.provider === 'custom_openai'
-      ? 'In 1.3.0, Custom OpenAI-compatible profiles use /images/generations, not image edits. This profile can receive text prompts, but not reference images.'
-      : 'This profile can receive text prompts, but not reference images.'}</div>
+      ? 'The Lumiverse 1.3.0 Custom OpenAI-compatible adapter uses /images/generations. Image Studio cannot attach a reference through this adapter.'
+      : 'Image Studio sends only text prompts to this profile. It does not attach a reference.'}</div>
 }
 
 export function boundConnection(options: OptionsPayload | undefined, profile: ImageProfileBinding | null) {
@@ -43,7 +43,7 @@ function ReferenceControls({studio, selectReference, loadChoices, supported}: {
   return <div class="lit-col">
     <div><strong>Reference image</strong><div class="lit-hint">{studio.reference
       ? `Confirmed asset: ${studio.reference.label} (${studio.reference.id})`
-      : 'None. No reference image is attached.'}</div></div>
+      : 'None. Image Studio will not attach a reference.'}</div></div>
     {studio.reference && <button type="button" class="lit-btn" onClick={() => selectReference('')}>Clear reference</button>}
     {supported ? <>
       <button type="button" class="lit-btn" onClick={loadChoices}>{studio.choices ? 'Refresh asset list' : 'List available assets'}</button>
@@ -82,7 +82,8 @@ export function IllustrationControls({chatId, scenePreview, studio, options, sen
   return <article class="lit-card lit-col">
     <div><div class="lit-overline">This chat</div><h2 class="lit-card-title">Automatic scene images</h2></div>
     <div role="status"><strong>{studio.enabled ? 'Enabled' : 'Paused'}</strong> · {studio.used} of {AUTO_CAP} attempts used
-      {studio.last && <div class="lit-hint">Last status: {studio.last}</div>}
+      {studio.readiness && <div class="lit-hint">Readiness: {studio.readiness}</div>}
+      {studio.last && <div class="lit-hint">Last outcome: {studio.last}</div>}
     </div>
     <div class="lit-col"><strong>Bound destination</strong>
       {studio.profile ? <Destination profile={studio.profile} /> : <div class="lit-hint">No profile bound.</div>}
@@ -107,8 +108,8 @@ export function IllustrationControls({chatId, scenePreview, studio, options, sen
     </div>
     <Banner>{studio.profile && <><strong>Automatic request destination</strong><Destination profile={studio.profile} />
       <div>{studio.reference ? `Reference: ${studio.reference.label} (${studio.reference.id})` : 'Reference: none'}</div></>}
-      Your provider may charge for each request. At most 1 image request per {studio.every} normal {studio.every === 1 ? 'reply' : 'replies'}, checked on a fresh scan. The cooldown is 5 minutes, with a cap of {AUTO_CAP} attempts. Automatic images do not generate extra text. Pausing cannot cancel a request already in flight.</Banner>
-    <details><summary>Preview the current automatic prompt</summary><p class="lit-hint">{scenePreview || 'No visible scene facts. No automatic request would be sent.'}</p><small>The next eligible scan supplies the actual prompt.</small></details>
+      Your provider may charge for each request. At most 1 image request per {studio.every} normal {studio.every === 1 ? 'reply' : 'replies'}. Only a successful, finalized first swipe counts; tracker scans are not required. The cooldown is 5 minutes, with a cap of {AUTO_CAP} attempts. Automatic images do not generate extra text. Pausing cannot cancel a request already in flight.</Banner>
+    <details><summary>Preview the allowed scene fields</summary><p class="lit-hint">{scenePreview || 'No scene fields to include.'}</p><small>The automatic prompt combines visible action from the current turn with the allowed scene fields.</small></details>
     <div class="lit-row wrap">{studio.enabled
       ? <button type="button" class="lit-btn" onClick={() => command({action:'pause'})}>Pause automatic images</button>
       : <button type="button" class="lit-btn primary" disabled={!bound || !options?.imageGenAvailable || studio.used >= AUTO_CAP || every !== studio.every || (!!studio.reference && !supported)}

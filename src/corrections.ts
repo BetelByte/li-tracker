@@ -1,16 +1,25 @@
 import type { Settings, TrackerState } from './shared'
-import { loadState, slug } from './backend/state'
+import { loadState } from './backend/state'
+import { identity, slug, type RowSection } from './backend/record-keys'
+import { visibleRevealLinks } from './backend/correction-rules'
 
 export type CorrectionSection = 'scene' | 'weather' | 'outfits' | 'relationships' | 'secrets' | 'stats' | 'personaStats' | 'npcs' | 'plots' | 'motives' | 'flags'
 export type CorrectionCommand = {
   type: 'correct_record'; chatId: string; requestId: string; section: CorrectionSection
-  operation: 'add' | 'edit' | 'delete'; id: string; before: string | null; fields: Record<string, string>
+  operation: 'add' | 'edit' | 'delete' | 'unlock'; permanent?: true; id: string; before: string | null; fields: Record<string, string>
 }
 
 type Field = { key: string; label: string; kind: 'text' | 'long' | 'number' | 'select' | 'bool' | 'list'; options?: readonly string[]; required?: boolean }
 type Form = Record<string, string>
 type Row = { id: string; title: string; hidden: boolean; before: string; fields: Form }
-type Table = Exclude<CorrectionSection, 'scene' | 'weather' | 'flags'>
+// A durable rule needs an explicit lock request. An ordinary edit keeps its existing policy.
+export type RuleSection = RowSection | 'scene' | 'weather'
+export interface CorrectionRule { section: RuleSection; id: string; mode: 'locked' | 'removed'; label: string; aliases: string[] }
+export function correctionUnlockBefore(state: TrackerState, section: CorrectionSection, id: string): string {
+  const rule = state.corrections?.find(r => r.section === section && r.id === id)
+  const row = correctionRows(state,section).find(r => r.id === id)
+  return JSON.stringify([row?.before ?? null,rule ? [rule.mode,rule.label,rule.aliases] : null])
+}
 const field = (key: string, label: string, kind: Field['kind'] = 'text'): Field => ({key, label, kind})
 const required = (key: string, label: string): Field => ({...field(key, label), required: true})
 const select = (key: string, label: string, ...options: string[]): Field => ({key, label, kind: 'select', options})
@@ -120,10 +129,6 @@ function parseForm(section: CorrectionSection, form: Form): Record<string, unkno
   return out
 }
 
-function identity(section: Table, form: Form): string {
-  // Same natural key as loadState and scan upserts, independent of the stable row id.
-  return slug(schema[section].filter(f => f.required).map(f => form[f.key].trim()).join('-'))
-}
 function checkPlotLinks(state: TrackerState, id: string, old: Form | undefined, next: Form | undefined) {
   for (const link of state.ledger.revealedPlots) {
     const matches = (f?: Form) => !!f && (link === id || slug(link) === slug(f.title))
@@ -136,19 +141,32 @@ function checkPlotLinks(state: TrackerState, id: string, old: Form | undefined, 
 export function applyCorrection(state: TrackerState, settings: Settings, cmd: CorrectionCommand): TrackerState {
   check(plainRecord(cmd) && cmd.type === 'correct_record', 'Invalid correction command.')
   const keys = ['type', 'chatId', 'requestId', 'section', 'operation', 'id', 'before', 'fields']
+  if (Object.hasOwn(cmd,'permanent')) {
+    check(cmd.permanent === true && cmd.section !== 'flags' && (cmd.operation === 'edit' || cmd.operation === 'delete'), 'Invalid permanent correction.')
+    keys.push('permanent')
+  }
   check(Object.keys(cmd).length === keys.length && keys.every(k => Object.hasOwn(cmd, k)), 'Invalid command fields.')
   const {section, operation, id, fields} = cmd
   check(cmd.chatId === state.chatId && typeof cmd.chatId === 'string' && cmd.chatId.trim(), 'Wrong chat.')
   check(typeof cmd.requestId === 'string' && cmd.requestId.trim(), 'Missing request id.')
   check(typeof section === 'string' && correctionEnabled(settings, section), 'Unknown or disabled correction section.')
-  check(operation === 'add' || operation === 'edit' || operation === 'delete', 'Unknown correction operation.')
+  check(operation === 'add' || operation === 'edit' || operation === 'delete' || operation === 'unlock', 'Unknown correction operation.')
   check(typeof id === 'string' && id.length > 0, 'Missing row id.')
   check(plainRecord(fields), 'Invalid form.')
+  const rule = state.corrections?.find(r => r.section === section && r.id === id)
+  if (operation === 'unlock') {
+    check(rule && !Object.keys(fields).length && cmd.before === correctionUnlockBefore(state,section,id), 'Lock changed. Refresh and try again.')
+    const {corrections, ...rest} = state
+    const other = corrections!.filter(r => r !== rule)
+    return other.length ? {...rest, corrections:other} : rest
+  }
+  check(rule?.mode !== 'removed' && !(rule && operation === 'add'), 'Unlock this record before you change it.')
+  const permanent = !!rule || cmd.permanent === true
   for (const [key, value] of Object.entries(fields)) {
     check(operation !== 'delete' && schema[section].some(f => f.key === key) && typeof value === 'string', 'Unexpected correction field.')
   }
   const virtual = section === 'scene' || section === 'weather'
-  check(!virtual || (operation === 'edit' && id === section), 'Scene and weather can only be edited.')
+  check(!virtual || (id === section && (operation === 'edit' || permanent && operation === 'delete')), 'Use a permanent deletion to clear scene or weather.')
   const rows = correctionRows(state, section)
   // A flag add has a client-generated id. Only its key names the new flag.
   const matches = operation === 'add' && section === 'flags' ? [] : rows.filter(r => r.id === id)
@@ -157,7 +175,24 @@ export function applyCorrection(state: TrackerState, settings: Settings, cmd: Co
   const form = {...(old?.fields ?? correctionDefaults(section)), ...fields}
   const data = operation === 'delete' ? {} : parseForm(section, form)
 
-  if (virtual) return {...state, scene: {...state.scene, ...data}}
+  const finish = (next: TrackerState): TrackerState => {
+    if (!permanent || section === 'flags') return next
+    const aliases = new Set(rule?.aliases), name = virtual ? section : schema[section].filter(f=>f.required).map(f=>form[f.key].trim()).join(' · ')
+    if (!virtual) {
+      const key = identity(section)
+      if (old) aliases.add(key(old.fields))
+      aliases.add(key(form))
+    }
+    const updated: CorrectionRule = {section,id,mode:operation === 'delete' ? 'removed' : 'locked',label:name,aliases:[...aliases]}
+    const corrected={...next,corrections:[...(state.corrections ?? []).filter(r=>r!==rule),updated]}
+    if (section === 'plots' && settings.trackers.ledger) {
+      const links=visibleRevealLinks(corrected,corrected.ledger.revealedPlots)
+      if (corrected.plots.find(p=>p.id===id)?.revealed && !links.includes(id)) links.push(id)
+      corrected.ledger={...corrected.ledger,revealedPlots:links}
+    }
+    return corrected
+  }
+  if (virtual) return finish({...state, scene: {...state.scene, ...(operation === 'delete' ? parseForm(section,correctionDefaults(section)) : data)}})
   if (section === 'flags') {
     const flags = {...state.ledger.flags}
     if (operation === 'delete') delete flags[id]
@@ -170,15 +205,16 @@ export function applyCorrection(state: TrackerState, settings: Settings, cmd: Co
     }
     return {...state, ledger: {...state.ledger, flags}}
   }
-  if (section === 'plots') checkPlotLinks(state, id, old?.fields, operation === 'delete' ? undefined : {...form, revealed: String(data.revealed)})
+  if (section === 'plots' && !permanent) checkPlotLinks(state, id, old?.fields, operation === 'delete' ? undefined : {...form, revealed: String(data.revealed)})
   const table = state[section]
-  if (operation === 'delete') return {...state, [section]: table.filter(r => r.id !== id)}
+  if (operation === 'delete') return finish({...state, [section]: table.filter(r => r.id !== id)})
   check(slug(id) === id, 'Row id would change on load.')
-  const natural = identity(section, form)
-  check(natural && !rows.some(r => r.id !== id && identity(section, r.fields) === natural), 'Empty or duplicate row identity.')
+  const key = identity(section), natural = key(form)
+  check(natural && !rows.some(r => r.id !== id && key(r.fields) === natural), 'Empty or duplicate row identity.')
+  check(!state.corrections?.some(r => r !== rule && r.section === section && r.aliases.includes(natural)), 'Unlock this name before you reuse it.')
   if (section === 'relationships') data.history = state.relationships.find(r => r.id === id)?.history ?? []
   // Normalize ONLY the candidate, using persistence rules (including history and optional stat fields).
   const row = loadState(state.chatId, {[section]: [{...data, id}]})[section][0]
   check(row?.id === id, 'Row cannot be stored with this id.')
-  return {...state, [section]: old ? table.map(r => r.id === id ? row : r) : [...table, row]}
+  return finish({...state, [section]: old ? table.map(r => r.id === id ? row : r) : [...table, row]})
 }
