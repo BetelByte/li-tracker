@@ -1,13 +1,14 @@
 // Local, in-memory host. Never connects to Lumiverse or to a provider.
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { setup } from '../src/frontend'
+import { scanFixture } from './scan-fixture'
 import { applyCorrection } from '../src/corrections'
 import { writerBrief } from '../src/backend/brief'
 import type { IllustrationView } from '../src/illustrations'
 import { DEFAULT_SETTINGS, emptyState, type BackendMessage, type FrontendMessage } from '../src/shared'
 const $ = <T extends HTMLElement = HTMLElement>(q:string) => document.querySelector<T>(q)!
 const query = new URLSearchParams(location.search)
-const chatId = 'preview'; let state = emptyState(chatId), settings = structuredClone(DEFAULT_SETTINGS)
+let chatId = 'preview'; let state = emptyState(chatId), settings = structuredClone(DEFAULT_SETTINGS)
 if (!query.has('empty')) {
   state.updatedAt = Date.now()
   state.scene = {location:'The Saltglass Observatory at the Northern Breakwater', datetime:'Seventeenth of Frostwane · 19:42, after the last ferry', weather:'Wind-driven rain; patches of sea fog along the harbor wall', timeOfDay:'evening', weatherKind:'rain'}
@@ -47,7 +48,10 @@ draft.onfocus = draft.onblur = () => queueMicrotask(()=>keyboardListeners.forEac
 const push = (v:BackendMessage) => backendListeners.forEach(fn=>fn(v))
 const permissions={chats:true,ui_panels:!query.has('no-panels'),generation:true,image_gen:true,images:true}
 const studio: IllustrationView = {enabled:false,every:4,used:0,last:'Off. No automatic requests.',profile:null,reference:null,gallery:[]}
-const snapshot=()=>push({type:'state',state,settings,writerBrief:writerBrief(state,settings),studio,chatId,hasUser:true,permissions})
+const chatListeners = new Set<()=>void>()
+const scan = query.has('scan') ? scanFixture(push,id=>{ chatId=id; state=emptyState(id); chatListeners.forEach(fn=>fn()) }) : undefined
+if (scan) Object.assign(window,{scanFixture:scan})
+const snapshot=()=>push({type:'state',state,settings,scanStatus:scan?.status,writerBrief:writerBrief(state,settings),studio,chatId,hasUser:true,permissions})
 const ctx = {
   ui:{
     mount:()=>$('#dock').appendChild(document.createElement('div')),
@@ -62,10 +66,11 @@ const ctx = {
   host:{capabilities:{'composer-v1':1}},
   messages:{getLatestMessageId:()=>choice?replyId:null,get:async()=>({id:replyId,chat_id:chatId,is_user:false,content:'<cyoa><choice>Check the tide clock</choice></cyoa>'})},
   composer:{getState:()=>({mounted:true,chatId,text:draftInput.value}),setText:(s:string)=>{draftInput.value=s},send:async()=>{bubble.dataset.sends=String(++sends);draftInput.value=''}},
-  getActiveChat:()=>({chatId}), events:{on:()=>()=>{},emit:()=>{}},
+  getActiveChat:()=>({chatId}), events:{on:(name:string,fn:()=>void)=>{if(name==='CHAT_SWITCHED') chatListeners.add(fn); return ()=>chatListeners.delete(fn)},emit:()=>{}},
   onBackendMessage:(fn:(v:BackendMessage)=>void)=>{backendListeners.add(fn);return ()=>backendListeners.delete(fn)},
   sendToBackend:(m:FrontendMessage)=>{
     if(m.type==='get_state') snapshot()
+    else if(m.type==='stop_scan' || m.type==='rescan') scan?.command(m)
     else if(m.type==='save_settings'){settings={...settings,...m.settings};snapshot()}
     else if(m.type==='correct_record'){
       let error: string | null = null
