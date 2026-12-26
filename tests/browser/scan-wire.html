@@ -1,0 +1,82 @@
+<!doctype html><meta charset="utf-8"><output>Starting</output><div id="drawer"></div>
+<script>
+// Only the host surface is synthetic. Both bundles register their own message
+// handlers. Pass messages by value. Do not generate any scan status in the host.
+const result = document.querySelector('output'), chat = 'alpha', owner = 'owner', session = 'panel';
+const report = error => { result.textContent = 'ERROR: ' + error };
+window.addEventListener('error', e => report(e.message));
+window.addEventListener('unhandledrejection', e => report(e.reason));
+const commands = [], replies = [], calls = [], writes = [], records = new Map();
+const noop = () => {}, subscribe = () => noop;
+let backend, frontend;
+const rows = ['user', 'assistant'].map((role, i) => ({id:'row-'+i, chat_id:chat, index_in_chat:i, role,
+  is_user:i===0, name:i ? 'Guide' : 'Player', content:'Synthetic line '+i, swipe_id:0, extra:{}}));
+window.spindle = {
+  onFrontendMessage: fn => { backend = fn }, sendToFrontend: (m, uid, opts) => {
+    if (uid !== owner || (opts && opts.frontendSessionId !== session)) throw Error('Wrong recipient');
+    const msg = structuredClone(m); replies.push(msg); queueMicrotask(() => frontend(msg));
+  },
+  permissions:{has:k=>['chats','chat_mutation','generation'].includes(k),onChanged:noop},
+  on:subscribe, registerMacro:noop, log:{info:noop,warn:console.warn},
+  storage:{getJson:async()=>null}, userStorage:{exists:async path=>records.has(path),getJson:async path=>structuredClone(records.get(path)),
+    setJson:async(path,value)=>{writes.push(path); records.set(path,structuredClone(value))}},
+  chats:{getActive:async()=>({id:chat}),get:async(id,uid)=>id===chat && uid===owner ? {id} : null},
+  chat:{getMessages:async()=>structuredClone(rows)}, connections:{list:async()=>[{id:'fake',name:'Test',model:'dummy'}]},
+  // Deliberately ignore abort. Resolve each call only when the test releases it.
+  generate:{quiet:({signal})=>new Promise(resolve=>calls.push({signal,release:location=>resolve({content:JSON.stringify({scene:{location}})})}))},
+};
+const frontendContext = {
+  ui:{registerDrawerTab:()=>({root:document.querySelector('#drawer'),onActivate:subscribe,destroy:noop})},
+  events:{on:subscribe}, dom:{addStyle:()=>noop}, messages:{}, getActiveChat:()=>({chatId:chat}),
+  onBackendMessage:fn=>{frontend=fn; return noop},sendToBackend:m=>{
+    const msg=structuredClone(m); commands.push(msg); queueMicrotask(()=>backend(msg,owner,session));
+  },
+};
+</script>
+<script type="module">
+/* BACKEND */
+</script>
+<script type="module">
+/* FRONTEND */
+window.startJournal = setup;
+</script>
+<script type="module">
+const dispose = window.startJournal(frontendContext);
+async function check() {
+  const delay = ms => new Promise(resolve=>setTimeout(resolve,ms));
+  async function wait(fn, label) {
+    for (let i=0;i<200;i++) { const item=fn(); if (item) return item; await delay(10) }
+    throw Error('Missing '+label+'; latest backend reply: '+JSON.stringify(replies.at(-1)));
+  }
+  function assert(ok, message) { if (!ok) throw Error(message) }
+  const click = async label => (await wait(()=>[...document.querySelectorAll('button')].find(b=>!b.disabled && b.textContent===label),label)).click();
+  const status = () => replies.findLast(m=>m.type==='scan_status')?.status;
+  const visible = () => document.querySelector('.lit-scan-copy [role=status]')?.textContent;
+  await wait(()=>replies.some(m=>m.type==='state' && m.waitingForFirstMessage===false),'armed snapshot');
+  await click('Settings'); await click('Rescan now');
+  await wait(()=>calls.length===1 && visible()==='Waiting for model','query in journal');
+  const first=status(); assert(first.phase==='querying' && first.jobId, 'Missing first job');
+  await click('Stop scan');
+  await wait(()=>status()?.outcome==='stopped' && visible()==='Scan stopped','stopped confirmation');
+  assert(status().jobId===first.jobId && !status().running && calls[0].signal.aborted,'Wrong stopped job');
+  await click('Retry scan');
+  await wait(()=>calls.length===2 && visible()==='Waiting for model','retry query');
+  const retry=status(); assert(retry.jobId && retry.jobId!==first.jobId,'Retry reused job');
+  calls[1].release('Retry location');
+  await wait(()=>status()?.outcome==='completed','retry completion');
+  const done=status(); assert(done.jobId===retry.jobId,'Wrong completed job');
+  await click('Overview');
+  const journal = () => document.querySelector('.lit-body')?.textContent || '';
+  await wait(()=>journal().includes('Retry location'),'saved result in journal');
+  calls[0].release('Old location'); await delay(2000);
+  const actions=commands.filter(m=>m.type==='rescan' || m.type==='stop_scan');
+  assert(actions.length===3 && actions[0].type==='rescan' && !actions[0].retryJobId && actions[1].type==='stop_scan' &&
+    actions[1].jobId===first.jobId && actions[2].type==='rescan' && actions[2].retryJobId===first.jobId &&
+    actions.every(m=>m.chatId===chat),'Wrong or duplicate scan command');
+  const path='chats/'+chat+'.json';
+  assert(writes.filter(p=>p===path).length===1 && records.get(path).scene.location==='Retry location','Late save');
+  assert(status()===done && journal().includes('Retry location') && !journal().includes('Old location') && calls.length===2,'Stale result or duplicate call');
+  dispose(); result.textContent='PASS: journal Stop and Retry; 2 provider requests, 1 journal save, late result ignored';
+}
+check().catch(report);
+</script>
