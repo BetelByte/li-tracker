@@ -29,6 +29,12 @@ export function setup(ctx: SpindleFrontendContext) {
   const listeners: Array<() => void> = []
   const send = (msg: FrontendMessage) => {
     if (disposed) return false
+    if (msg.type === 'correct_entry') {
+      if (msg.chatId !== model.chatId || msg.chatId !== ctx.getActiveChat().chatId) {
+        model.error = 'The active chat changed. Reopen this entry.'; queueRender(); return false
+      }
+      model.error = undefined; flushSave()
+    }
     try { ctx.sendToBackend(msg); return true } catch { model.error = 'Could not contact the tracker backend.'; queueRender(); return false }
   }
   const messages = mountMessages(ctx, () => ({chatId: model.chatId, settings:model.settings, staged:model.state?.cyoa.staged ?? [],canSend:!!model.hasUser && model.permissions.generation !== false && !!ctx.composer && (ctx.host?.capabilities['composer-v1'] ?? 0) >= 1}), send, dock?.choices)
@@ -135,6 +141,8 @@ export function setup(ctx: SpindleFrontendContext) {
         writeLocal(`gallery:${job.chat}`,gallery)
         if (model.chatId === job.chat) model.gallery=gallery
       }
+    } else if (msg.type === 'correction_error') {
+      if (msg.chatId === model.chatId) model.error=msg.message
     } else if (msg.type === 'error') {
       if (imageJob) { if (imageJob.chat === model.chatId) model.imageError=msg.message; imageJob=undefined; model.pending=undefined }
       else {model.error=msg.message; if (sent) {sent=undefined; model.saving='Not saved'}}

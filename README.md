@@ -19,6 +19,10 @@ Spindle installs locked dependencies, including Preact, and builds both bundles 
 
 In a chat, tap the compass or use **Extras → Open Li-Tracker journal** to open **Overview**. It shows only enabled trackers. Tap a tab, or swipe left or right across the journal page to change sections. You can also open the journal from the **Li-Tracker** drawer tab.
 
+To correct a journal fact, open its detail tab. For example, open **NPCs** to remove a person the model invented, or **Stats → Persona stats** to correct a value. **Edit → Save** locks that entry. **Remove → Confirm remove** deletes only that entry and tells future scans to skip it. Scene and weather use **Clear** separately. Cancel closes the form without saving.
+
+To allow scan updates again, tap **Unlock** on the entry or in the **Removed** list at the bottom of its tab. Unlocking a removed entry does not restore its old value. A later scan can add it again if it finds evidence. Corrections persist in this account and chat only. They do not change messages, character cards, or persona cards.
+
 Drag the compass to move it without opening the drawer. Its position is saved on this device. To move it back, use **Settings → Reset compass position**, or focus the compass and press **Home**. Dismiss the keyboard if the compass is hidden. To show or hide it on this device, use **Settings → Floating journal button**.
 
 ### Use macros in any Lumiverse preset

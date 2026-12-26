@@ -13,6 +13,7 @@
 /* Tracker state                                                       */
 /* ------------------------------------------------------------------ */
 
+import type { CorrectionCommand, CorrectionRule } from './corrections'
 import type { ImageProfileBinding, IllustrationView, IllustrationControl } from './illustrations'
 
 export const STATE_VERSION = 1 as const
@@ -156,6 +157,8 @@ export interface TrackerState {
   updatedAt: number
   /** chat message count at the time of the last scan */
   messageCount: number
+  /** User corrections apply only to this extension-owned chat record. Not model input. */
+  corrections?: CorrectionRule[]
   scan: ScanInfo
   scene: Scene
   outfits: Outfit[]
@@ -397,7 +400,7 @@ export type FrontendMessage =
   | { type: 'save_settings'; settings: Partial<Settings> }
   | { type: 'rescan'; full?: boolean }
   | { type: 'reset_state' }
-  | { type: 'update_state'; patch: Partial<TrackerState> }
+  | CorrectionCommand
   | { type: 'stage_pick'; pick: StagedPick; add: boolean }
   | { type: 'record_major'; choice: string; messageId?: string }
   | { type: 'list_options' }
@@ -418,6 +421,7 @@ export type BackendMessage =
   | { type: 'scan_status'; status: ScanStatus }
   | { type: 'enhanced_prompt'; prompt: string; requestId: string }
   | { type: 'image_result'; imageId: string | null; imageUrl: string | null; error: string | null; requestId: string }
+  | { type: 'correction_error'; chatId: string; message: string }
   | { type: 'error'; message: string }
 
 /* ------------------------------------------------------------------ */

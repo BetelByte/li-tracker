@@ -4,7 +4,8 @@ import { macroValues, TRACKER_SENTINEL } from './backend/format'
 import { drawerState, scansEnabled } from './backend/sections'
 import { harvest } from './backend/harvest'
 import { connectionFor, generateText, queryState, readTurns, sameHistory, type Turn } from './backend/scan'
-import { int, loadState, mergeState, obj, settingsPatch, text } from './backend/state'
+import { int, loadState, obj, settingsPatch, text } from './backend/state'
+import { correctEntry } from './backend/correct-entry'
 import { accountSettings } from './backend/settings-migration'
 import { ChatIllustrator } from './backend/illustrator'
 import { bindingEligibility, referenceSupport, legacyManualParameters } from './backend/image-provider'
@@ -449,13 +450,17 @@ async function frontend(payload: unknown, uid: string, session?: string) {
       await c.studio.control({type:'illustration_control',chatId:c.id,action:'pause'}); c.revision++; c.stagedVersion++; c.turns.clear(); c.lastInput = undefined; c.scans = 0; c.forced = false; c.full = false
       clearTimeout(c.timer); c.timer = undefined
       await mutate(c,() => emptyState(c.id)); break
-    case 'update_state':
-      c.studio.invalidate()
-      await mutate(c,state => {
-        if (!a.settings.enabled) return state
-        c.revision++; if (obj(message.patch).cyoa !== undefined) c.stagedVersion++
-        return {...mergeState(state,message.patch,a.settings,'patch'),updatedAt:Date.now()}
+    case 'correct_entry': {
+      if (message.chatId !== c.id) throw new Error('The active chat changed. Reopen this entry.')
+      const selection = a.selection
+      await mutate(c, async state => {
+        if (!spindle.permissions.has('chats') || (await spindle.chats.get(c.id,uid))?.id !== c.id || byChat.get(c.id) !== c) throw new Error('Cannot verify the chat owner.')
+        if (a.active !== c.id || a.selection !== selection) throw new Error('The active chat changed. Reopen this entry.')
+        const next = correctEntry(state,message,a.settings)
+        c.revision++ // Reject an in-flight model response based on the old journal.
+        return next
       }); break
+    }
     case 'stage_pick': {
       const title = text(obj(message.pick).title), cost = int(obj(message.pick).cost,0,1,3)
       if (!title || !cost || typeof message.add !== 'boolean') throw new Error('Invalid preparation.')
@@ -486,7 +491,10 @@ async function frontend(payload: unknown, uid: string, session?: string) {
 }
 spindle.onFrontendMessage((payload,uid,session) => {
   void startup.then(() => frontend(payload,uid,session)).catch(e => {
-    report(e); if (uid) send(uid,{type:'error',message:errorText(e)},session)
+    report(e)
+    const request = obj(payload)
+    if (uid) send(uid,request.type === 'correct_entry' && validId(request.chatId)
+      ? {type:'correction_error',chatId:request.chatId,message:errorText(e)} : {type:'error',message:errorText(e)},session)
   })
 })
 void startup.then(() => spindle.log.info('[Li-Tracker] Backend ready.')).catch(report)
