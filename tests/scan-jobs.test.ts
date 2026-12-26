@@ -105,6 +105,40 @@ function scenario(name:string, run:(h:ReturnType<typeof fakeHost>)=>Promise<void
   })
 }
 
+scenario('a slow stream keeps its time limit and preview when the account setting changes',async h=>{
+  h.command({type:'save_settings',settings:{scanTimeoutSeconds:240}})
+  const finish=Promise.withResolvers<void>()
+  let calls=0
+  Object.assign(h.api.generate,{async *quietStream(){
+    calls++; yield {type:'token',token:'{"scene":'}
+    await finish.promise
+    yield {type:'done',content:'{"scene":{"location":"station"}}'}
+  }})
+  h.manual(); const job=await h.phase('querying'); h.watch(job,'tab'); await tick()
+  h.command({type:'save_settings',settings:{scanTimeoutSeconds:20}})
+  expect((await h.snapshot()).settings.scanTimeoutSeconds).toBe(20)
+  expect((await h.snapshot(other)).settings.scanTimeoutSeconds).toBe(90)
+  await tick(200_000); expect(h.latest()).toEqual(job) // Past both old fixed deadlines.
+  finish.resolve(); await until(()=>h.latest()?.outcome==='completed','slow stream commit')
+  expect(h.frames().at(-1)?.text).toBe('{"scene":{"location":"station"}}')
+  expect(calls).toBe(1); expect(h.saves()).toHaveLength(1)
+})
+
+scenario('Retry takes the new request limit; Stop still aborts an extended request',async h=>{
+  h.command({type:'save_settings',settings:{scanTimeoutSeconds:300}})
+  h.manual(); const first=await h.phase('querying'); await tick(179_000)
+  h.stop(first); await until(()=>h.latest()?.outcome==='stopped','stopped extended request')
+  expect(h.requests[0].signal.aborted).toBe(true)
+  h.command({type:'save_settings',settings:{scanTimeoutSeconds:20}})
+  h.retry(first); const retry=await h.phase('querying')
+  expect(retry.jobId).not.toBe(first.jobId)
+  await tick(19_999); expect(h.requests[1].signal.aborted).toBe(false)
+  await tick(1); expect(h.latest()).toMatchObject({jobId:retry.jobId,outcome:'timeout',lastError:'The side LLM call exceeded 20 seconds.'})
+  expect(h.requests[1].signal.aborted).toBe(true)
+  h.requests[0].reply('stopped'); h.requests[1].reply('late'); await tick(300_000)
+  expect(h.requests).toHaveLength(2); expect(h.saves()).toHaveLength(0)
+})
+
 scenario('one stream: opt-in session snapshots before validation, one final write',async h=>{
   const start=Promise.withResolvers<void>(), finish=Promise.withResolvers<void>()
   let calls=0
@@ -250,16 +284,18 @@ scenario('the total deadline releases a job blocked before the model call',async
   expect(h.saved()?.scene.location).toBe('on time'); expect((await h.snapshot()).scanStatus).toEqual(terminal)
 })
 
-scenario('time spent preparing a job counts toward its model deadline',async h=>{
+scenario('time spent preparing a job counts toward its configured total deadline',async h=>{
+  h.command({type:'save_settings',settings:{scanTimeoutSeconds:150}})
   const block=Promise.withResolvers<{id:string;model:string}[]>()
   let waiting=false
   h.api.connections.list=()=>{waiting=true; return block.promise}
   h.manual(); await until(()=>waiting,'connection lookup')
-  await tick(100_000)
+  await tick(200_000)
   block.resolve([{id:'fake',model:'fake'}]); await until(()=>h.requests.length===1,'model call')
   const job=await h.phase('querying')
-  await tick(79_999); expect(h.latest()).toEqual(job)
-  await tick(1); expect(h.latest()).toMatchObject({jobId:job.jobId,outcome:'timeout',running:false})
+  await tick(99_999); expect(h.latest()).toEqual(job)
+  await tick(1); expect(h.latest()).toMatchObject({jobId:job.jobId,outcome:'timeout',running:false,lastError:'The scan exceeded its 300-second total limit.'})
+  expect(h.requests[0].signal.aborted).toBe(true)
   h.requests[0].reply('too late'); await tick(181_000)
   expect(h.requests).toHaveLength(1); expect(h.saves()).toEqual([])
 })

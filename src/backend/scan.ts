@@ -101,7 +101,9 @@ export async function generateText(api: SpindleAPI, settings: Settings, userId: 
   jobSignal?.throwIfAborted()
   const deadline = new AbortController()
   const signal = jobSignal ? AbortSignal.any([jobSignal, deadline.signal]) : deadline.signal
-  const timer = setTimeout(() => deadline.abort(new DOMException('The side LLM call exceeded 90 seconds.', 'TimeoutError')), 90_000)
+  // Image prompt enhancement also uses this helper but keeps its own fixed limit.
+  const seconds = scan ? settings.scanTimeoutSeconds : 90
+  const timer = setTimeout(() => deadline.abort(new DOMException(`The side LLM call exceeded ${seconds} seconds.`, 'TimeoutError')), seconds * 1000)
   const base = { messages, userId, connection_id: conn.id, reasoning: { source:'off' }, signal,
     parameters: { max_tokens: maxTokens } } satisfies Omit<GenerationRequestDTO, 'type'>
   let response: unknown

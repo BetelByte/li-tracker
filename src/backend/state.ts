@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, emptyState, type Settings, type TrackerState } from '../shared'
+import { DEFAULT_SETTINGS, SCAN_TIMEOUT_SECONDS, emptyState, type Settings, type TrackerState } from '../shared'
 
 import { identity, obj, slug, text, type Dict } from './record-keys'
 import { loadRules, omitCorrectedInput, visibleRevealLinks } from './correction-rules'
@@ -23,6 +23,7 @@ export function settingsPatch(old: Settings, patch: unknown): Settings {
     model: text(p.model, old.model), scanMode: one(p.scanMode, old.scanMode, ['sidecar','harvest','both']),
     scanDepth: int(p.scanDepth, old.scanDepth, 1, 1000), scanEvery: int(p.scanEvery, old.scanEvery, 1, 1000),
     fullRescanEvery: int(p.fullRescanEvery, old.fullRescanEvery, 0, 1000), scanOnEdit: bool(p.scanOnEdit, old.scanOnEdit),
+    scanTimeoutSeconds: int(p.scanTimeoutSeconds, old.scanTimeoutSeconds, SCAN_TIMEOUT_SECONDS.min, SCAN_TIMEOUT_SECONDS.max),
     tokenBudget: int(p.tokenBudget, old.tokenBudget, 256, 100000), trackers, spoilerGuard: bool(p.spoilerGuard, old.spoilerGuard),
     promptOutput: one(p.promptOutput, old.promptOutput, ['full','brief']),
     autoInject: bool(p.autoInject, old.autoInject), injectDepth: int(p.injectDepth, old.injectDepth, 0, 1000), weatherWidget: bool(p.weatherWidget, old.weatherWidget),

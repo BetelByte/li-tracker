@@ -8,7 +8,7 @@ import { committedReply, findCommittedReply, latestSavedUserBefore, savedUserTur
 import { applyCorrection } from './corrections'
 import { correctionStamp, guardKey, keepCorrections, loadGuard, markCorrection, unchangedEvidence, type CorrectionGuard } from './backend/correction-guard'
 import { connectionFor, generateText, queryState, readTurns, sameHistory, savedPersonaContext, type Turn } from './backend/scan'
-import { idleScan, SCAN_DEADLINE_MS, storySignature, waitForScan } from './backend/scan-job'
+import { idleScan, storySignature, waitForScan } from './backend/scan-job'
 import { ScanPreview } from './backend/scan-preview'
 import { int, loadState, obj, settingsPatch, text } from './backend/state'
 import { accountSettings } from './backend/settings-migration'
@@ -27,7 +27,7 @@ const validId = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0
 let legacy:unknown=null
 const startup = spindle.storage.getJson<unknown>('settings.json',{fallback:null}).then(raw=>{legacy=raw}).catch(report)
 
-interface ScanJob { id:string; preview:ScanPreview; evidence?:{story:number; settings:number}; controller:AbortController; full:boolean; startedAt:number; timer?:ReturnType<typeof setTimeout>; deadline?:ReturnType<typeof setTimeout> }
+interface ScanJob { id:string; scanTimeoutSeconds:number; preview:ScanPreview; evidence?:{story:number; settings:number}; controller:AbortController; full:boolean; startedAt:number; timer?:ReturnType<typeof setTimeout>; deadline?:ReturnType<typeof setTimeout> }
 interface Chat {
   uid: string
   id: string
@@ -219,7 +219,7 @@ function queue(c: Chat, delay = 800, scope?:boolean) {
     (!c.job.evidence || (c.job.evidence.story===c.revision && c.job.evidence.settings===a.revision)) &&
     spindle.permissions.has('chats') && spindle.permissions.has('generation') && spindle.permissions.has('chat_mutation'),
     (frontendSessionId,msg)=>spindle.sendToFrontend(msg,c.uid,{frontendSessionId}))
-  const job:ScanJob=c.job={id,preview,controller:new AbortController(),startedAt:Date.now(),full}
+  const job:ScanJob=c.job={id,scanTimeoutSeconds:s.scanTimeoutSeconds,preview,controller:new AbortController(),startedAt:Date.now(),full}
   sendStatus(c,job,'queued')
   job.timer=setTimeout(()=>{if(c.job===job) void scan(c,job).catch(report)},delay)
 }
@@ -240,14 +240,15 @@ function remember(c: Chat, id: string) {
   }
 }
 async function scan(c: Chat, job:ScanJob) {
-  const a=account(c.uid), s=a.settings, cfg=a.revision, revision=c.revision
+  const a=account(c.uid), s={...a.settings,scanTimeoutSeconds:job.scanTimeoutSeconds}, cfg=a.revision, revision=c.revision
   if (!c.gate.armed || !scansEnabled(s) || (!c.forced && c.turns.size<s.scanEvery)) { cancelScan(c,'superseded'); return }
   job.evidence={story:revision,settings:cfg}
   const forced=c.forced, full=job.full, startedAt=job.startedAt, signal=job.controller.signal
   // Move the inputs into this job. Only *new* evidence can schedule a successor.
   const counted=new Set(c.turns); c.turns.clear(); c.forced=false; c.full=false
   const wait=<T>(p:Promise<T>)=>waitForScan(signal,p)
-  job.deadline=setTimeout(()=>job.controller.abort(new DOMException('The tracker scan deadline expired.','TimeoutError')),SCAN_DEADLINE_MS)
+  const totalSeconds=2 * job.scanTimeoutSeconds
+  job.deadline=setTimeout(()=>job.controller.abort(new DOMException(`The scan exceeded its ${totalSeconds}-second total limit.`,'TimeoutError')),totalSeconds * 1000)
   let lastError: string | null = null, outcome:ScanStatus['outcome']='completed'
   const status = (phase:ScanStatus['phase'], batch?:number) => {
     if (batch && phase==='preparing') job.preview.start(batch,'waiting')
@@ -576,14 +577,13 @@ async function frontend(payload: unknown, uid: string, session?: string) {
     const pending = a.settingsWrites.then(async () => {
       const next = settingsPatch(a.settings,message.settings)
       await spindle.userStorage.setJson('settings.json',next,{userId:uid})
-      // A format-only edit changes cached reply text, not the inputs to any
-      // running scan or illustration. Do not cancel a request or schedule a retry.
-      const outputOnly = Object.keys(obj(message.settings)).every(k => k === 'promptOutput')
+      // Reply format and future time limits do not change a running job's inputs.
+      const keepJobs = Object.keys(obj(message.settings)).every(k => k === 'promptOutput' || k === 'scanTimeoutSeconds')
       a.settings = next
-      if (!outputOnly) a.revision++
+      if (!keepJobs) a.revision++
       for (const c of a.chats.values()) {
         refreshMacros(c)
-        if (outputOnly) continue
+        if (keepJobs) continue
         c.studio.invalidate()
         if (!scansEnabled(next)) cancelScan(c,'superseded')
       }

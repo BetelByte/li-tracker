@@ -233,6 +233,8 @@ export interface ImageGenSettings {
   enhancePrompt: boolean
 }
 
+export const SCAN_TIMEOUT_SECONDS = { min:15, max:900, default:90 } as const
+
 export interface Settings {
   /** Master switch. Off = no scans, macros return "", no injection. */
   enabled: boolean
@@ -253,6 +255,8 @@ export interface Settings {
   scanOnEdit: boolean
   /** Full re-read every N scans (0 = never, incremental only) */
   fullRescanEvery: number
+  /** Elapsed time per side-model scan request, including streamed output */
+  scanTimeoutSeconds: number
   /** Soft token budget for the chat context sent to the side LLM */
   tokenBudget: number
   /** Debug logging to the server console */
@@ -294,6 +298,7 @@ export const DEFAULT_SETTINGS: Settings = {
   scanEvery: 1,
   scanOnEdit: true,
   fullRescanEvery: 10,
+  scanTimeoutSeconds: SCAN_TIMEOUT_SECONDS.default,
   tokenBudget: 6000,
   debug: false,
   trackers: {

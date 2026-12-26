@@ -2,7 +2,7 @@
 import {expect, jest, test} from 'bun:test'
 import type {GenerationRequestDTO, SpindleAPI} from 'lumiverse-spindle-types'
 import {DEFAULT_SETTINGS, emptyState} from '../src/shared'
-import {queryState, readTurns} from '../src/backend/scan'
+import {generateText, queryState, readTurns} from '../src/backend/scan'
 
 const settings = {...DEFAULT_SETTINGS, tokenBudget:2000}
 const turns = ['one','two','three','four'].map((content,i)=>({id:String(i),role:'assistant' as const,content}))
@@ -106,6 +106,20 @@ test('a model call that ignores abort still ends at 90 seconds with TimeoutError
     await expect(result).rejects.toMatchObject({name:'TimeoutError'})
     expect(request.signal?.reason.name).toBe('TimeoutError')
     expect(counts).toHaveLength(2)
+  } finally { jest.useRealTimers() }
+})
+
+test('image prompt enhancement keeps its 90-second limit with a longer scan setting',async()=>{
+  jest.useFakeTimers()
+  try {
+    const {api,host}=fixture(), started=Promise.withResolvers<GenerationRequestDTO>()
+    host.generate.quiet=r=>{started.resolve(r); return new Promise(()=>{})}
+    const [conn]=await api.connections.list('u')
+    const result=generateText(api,{...settings,scanTimeoutSeconds:300},'u',conn,[])
+    const request=await started.promise
+    jest.advanceTimersByTime(90_000)
+    await expect(result).rejects.toMatchObject({name:'TimeoutError'})
+    expect(request.signal?.aborted).toBe(true)
   } finally { jest.useRealTimers() }
 })
 

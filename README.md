@@ -73,6 +73,10 @@ The default scan uses up to 24 recent messages, runs after each assistant reply,
 
 Configure a text connection and its model in Lumiverse. In **Li-Tracker → Settings → Scanning**, select the profile under **Scan connection**. Leave **Model override ID** blank to use the profile model. Select **Sidecar** or **Both** and grant `generation`. Test in a disposable chat first. No provider or model access is included.
 
+For a slow scan model, set **Settings → Scanning → Model response timeout (seconds)** to a whole number from **15 to 900** (default **90**). This is elapsed time per model request, including the full stream. Tokens do not restart the timer. The whole scan, from reading the chat through saving the journal, has twice that time (**180 seconds** by default), shared across all batches. For example, `300` allows 5 minutes per request and 10 minutes for the whole scan. A host or provider limit can end the request sooner.
+
+Changing the limit applies to the next scan or manual retry. It does not restart a scan, send a request, or change RP or image time limits.
+
 ### Sluushi’s tracker model picks
 
 For Sidecar and Both scans, the tracker sends its own extraction prompt, not the RP preset’s jailbreak. Sluushi favors fast scans and models less likely to refuse to summarize mature fictional scenes. These are personal picks, not requirements:

@@ -2,7 +2,6 @@ import type { ScanStatus } from '../shared'
 
 const runtimeId = crypto.randomUUID()
 export const idleScan = (chatId:string, seq=0): ScanStatus => ({chatId,runtimeId,seq,running:false,phase:'idle',startedAt:0,lastError:null})
-export const SCAN_DEADLINE_MS = 180_000
 
 /** A host RPC can ignore abort. Stop waiting locally; keep a rejection handler on the late RPC. */
 export function waitForScan<T>(signal:AbortSignal, pending:Promise<T>):Promise<T> {

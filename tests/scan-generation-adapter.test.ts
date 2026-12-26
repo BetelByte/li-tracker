@@ -9,14 +9,14 @@ const hidden = 'private diagnostic or reasoning'
 const turn = {id:'turn', role:'assistant' as const, content:'We reached the station.'}
 type Options = NonNullable<Parameters<typeof queryState>[8]>
 type Route = 'raw'|'quiet'|'rawStream'|'quietStream'
-function fixture(model:string, reply:() => unknown, unavailable?:Route) {
+function fixture(model:string, reply:() => unknown, unavailable?:Route, scanTimeoutSeconds=DEFAULT_SETTINGS.scanTimeoutSeconds) {
   const calls:{route:Route, req:GenerationRequestDTO}[] = []
   const generate = Object.fromEntries((['raw','quiet','rawStream','quietStream'] as const)
     .filter(route => route !== unavailable)
     .map(route => [route,(req:GenerationRequestDTO) => { calls.push({route,req}); return reply() }]))
   const api = { generate, permissions:{has:()=>true}, connections:{list:async()=>[{id:'test-profile',provider:'custom',model:'profile'}]} } as unknown as SpindleAPI
   const deltas:[string,number][] = [], answers:[string,number][] = []
-  const run = (opts:Options = {}, check=()=>{}) => queryState(api,{...DEFAULT_SETTINGS,model,connectionId:'test-profile'},'u',emptyState('c'),[turn],{},false,check,{
+  const run = (opts:Options = {}, check=()=>{}) => queryState(api,{...DEFAULT_SETTINGS,model,scanTimeoutSeconds,connectionId:'test-profile'},'u',emptyState('c'),[turn],{},false,check,{
     onToken:(s,b)=>deltas.push([s,b]), onFinal:(s,b)=>answers.push([s,b]), ...opts,
   })
   return {calls,deltas,answers,run}
@@ -118,6 +118,24 @@ for (const stop of ['cancel','deadline'] as const) {
     } finally { jest.useRealTimers() }
   })
 }
+
+test('answer deltas do not restart the configured request timer',async()=>{
+  jest.useFakeTimers()
+  try {
+    const token=Promise.withResolvers<void>(), finish=Promise.withResolvers<void>()
+    const h=fixture('',async function*(){
+      await token.promise; yield {type:'token',token:'{'}
+      await finish.promise; yield {type:'done',content:final}
+    },undefined,120)
+    const result=h.run()
+    await jest.advanceTimersByTimeAsync(0); expect(h.calls).toHaveLength(1)
+    await jest.advanceTimersByTimeAsync(119_999); token.resolve()
+    await jest.advanceTimersByTimeAsync(0); expect(h.deltas).toEqual([['{',1]])
+    jest.advanceTimersByTime(1)
+    await expect(result).rejects.toMatchObject({name:'TimeoutError',message:'The side LLM call exceeded 120 seconds.'})
+    finish.resolve(); expect(h.calls[0].req.signal?.aborted).toBe(true)
+  } finally { jest.useRealTimers() }
+})
 
 test('preview callback failures do not change the scan result',async()=>{
   const h=fixture('',async function* () { yield {type:'token',token:'{'}; yield {type:'done',content:final} })
