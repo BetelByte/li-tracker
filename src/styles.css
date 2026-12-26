@@ -650,6 +650,16 @@
 @container (max-width:310px) {
   .lit-toggle-grid, .lit-bond-grid, .lit-img-controls { grid-template-columns:minmax(0,1fr); }
 }
+/* Entry actions wrap inside the card, independent of the host viewport. */
+.lit-correction-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
+.lit-correction-actions .lit-btn { min-height:36px; max-width:100%; white-space:normal; }
+.lit-correction { min-width:0; margin-top:10px; padding-top:10px; border-top:1px solid var(--lit-border); }
+.lit-correction-form { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; }
+.lit-correction-form .lit-field { min-width:0; margin:0; }
+.lit-correction-form .lit-textarea { resize:vertical; }
+.lit-removed ul { list-style:none; margin:0; padding:0; }
+.lit-removed li { padding-block:10px; }
+.lit-removed li + li { border-top:1px dashed var(--lit-border); }
 @media (prefers-reduced-motion: reduce) {
   .lit-scope .lit-wx * { animation:none !important; }
 }

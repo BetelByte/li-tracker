@@ -1,6 +1,8 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { Overview } from './overview'
+import { CorrectionContext, RemovedEntries } from './corrections'
+import type { CorrectionSection } from '../corrections'
 import { JournalTabs, journalTabs, type Tab } from './journal-tabs'
 import { emptyState, type FrontendMessage, type OptionsPayload, type ScanStatus, type Settings, type TrackerState } from '../shared'
 import { Images, scenePrompt } from './images'
@@ -18,6 +20,10 @@ export interface Model {
 // Call after host activation. If the root is not mounted yet, Overview is its initial view.
 export function showJournalOverview(root: HTMLElement) {
   root.querySelector<HTMLButtonElement>('#lit-tab-Overview')?.click()
+}
+const correctionSections:Partial<Record<Tab,CorrectionSection[]>> = {
+  Scene:['scene','weather','outfits'], Bonds:['relationships'], Stats:['stats','personaStats'],
+  NPCs:['npcs'], Secrets:['secrets'], Plots:['plots'], Motives:['motives'],
 }
 const phases = {idle:'Starting',reading:'Reading',harvesting:'Harvesting',querying:'Querying',merging:'Merging',saving:'Saving'}
 const Compass = () => <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m13.5 6.5-2 5-5 2 2-5z" stroke-linejoin="round"/></svg>
@@ -47,7 +53,7 @@ export function Drawer({ launcher, ctx, model:m, save, send, action, setPrompt, 
   const status = m.waitingForFirstMessage ? 'Waiting for your first message' : m.scan?.running ? `Scanning · ${phases[m.scan.phase]}` : err ? 'Error' : waiting ? 'Connecting' : !m.settings.enabled ? 'Paused' : state.updatedAt ? `Updated ${ago(state.updatedAt)}` : 'Idle'
   const views = {
     Overview: () => <Overview key={overviewVisit} state={state} settings={m.settings} open={choose}/>,
-    Scene: () => <SceneView state={state} settings={m.settings} />, Bonds: () => <Bonds state={state} send={send} />, Secrets: () => <Secrets state={state} settings={m.settings} />,
+    Scene: () => <SceneView state={state} settings={m.settings} />, Bonds: () => <Bonds state={state} />, Secrets: () => <Secrets state={state} settings={m.settings} />,
     Stats: () => <Stats state={state} settings={m.settings} />, NPCs: () => <Npcs state={state} />, Plots: () => <Plots state={state} settings={m.settings} />,
     Motives: () => <Motives state={state} />, Ledger: () => <Ledger state={state} settings={m.settings} />, CYOA: () => <Cyoa state={state} settings={m.settings} send={send} />,
     Images: () => <Images send={send} studio={m.studio} state={state} settings={m.settings} options={m.options} save={save} prompt={m.prompt ?? scenePrompt(state,m.settings)} setPrompt={setPrompt} pending={m.pending} error={m.imageError} run={runImage} canEnhance={m.permissions.generation !== false} />,
@@ -72,6 +78,9 @@ export function Drawer({ launcher, ctx, model:m, save, send, action, setPrompt, 
       {waiting ? <div class="lit-col" aria-label="Loading tracker" aria-busy="true"><div class="lit-skel" style={{minHeight:220}} /><div class="lit-skel" /></div> : !ready ? <Banner>Waiting for your session… Open a chat to connect.</Banner> : null}
       {err && <Banner tone="danger">{err}</Banner>}
       {ready && !!missing.length && <Banner tone="warn"><b>Some features need permission.</b><div class="lit-perm-list">{missing.map(name => <code class="lit-perm" key={name}>{name}</code>)}</div><button type="button" class="lit-btn sm" onClick={() => ctx.events.emit('open-settings',{view:'extensions'})}>Open Extensions panel</button></Banner>}
-      {ready && (tab === 'Settings' || m.chatId ? <div class="lit-col" key={m.chatId ?? 'no-chat'}>{views[tab]()}</div> : <Empty title="No chat open" hint="Open a chat to see its story journal." />)}
+      {ready && (tab === 'Settings' || m.chatId ? <div class="lit-col" key={m.chatId ?? 'no-chat'}><CorrectionContext.Provider value={{state,send}}>
+        {views[tab]()}
+        {correctionSections[tab]?.map(s=>m.settings.trackers[s] && <RemovedEntries key={s} section={s}/>)}
+      </CorrectionContext.Provider></div> : <Empty title="No chat open" hint="Open a chat to see its story journal." />)}
     </div></main></div>
 }

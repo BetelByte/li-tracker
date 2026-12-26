@@ -1,6 +1,7 @@
 // Local, in-memory host. Never connects to Lumiverse or to a provider.
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { setup } from '../src/frontend'
+import { correctEntry } from '../src/backend/correct-entry'
 import type { IllustrationView } from '../src/illustrations'
 import { DEFAULT_SETTINGS, emptyState, type BackendMessage, type FrontendMessage } from '../src/shared'
 const $ = <T extends HTMLElement = HTMLElement>(q:string) => document.querySelector<T>(q)!
@@ -65,7 +66,7 @@ const ctx = {
   sendToBackend:(m:FrontendMessage)=>{
     if(m.type==='get_state') snapshot()
     else if(m.type==='save_settings'){settings={...settings,...m.settings};snapshot()}
-    else if(m.type==='update_state'){state={...state,...m.patch};snapshot()}
+    else if(m.type==='correct_entry'){state=correctEntry(state,m,settings);snapshot()}
     else if(m.type==='list_options') push({type:'options',options:{connections:[],imageConnections:[],imageGenAvailable:false}})
     else if(m.type==='illustration_control' && m.chatId===chatId && m.action==='interval' && m.every && m.every>=1 && m.every<=50){studio.every=m.every;snapshot()}
   },

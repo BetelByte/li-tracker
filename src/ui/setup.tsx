@@ -34,6 +34,12 @@ export function setup(ctx: SpindleFrontendContext) {
   const listeners: Array<() => void> = []
   const send = (msg: FrontendMessage) => {
     if (disposed) return false
+    if (msg.type === 'correct_entry') {
+      if (msg.chatId !== model.chatId || msg.chatId !== ctx.getActiveChat().chatId) {
+        model.error = 'The active chat changed. Reopen this entry.'; queueRender(); return false
+      }
+      model.error = undefined; flushSave()
+    }
     try { ctx.sendToBackend(msg); return true } catch { model.error = 'Could not contact the tracker backend.'; queueRender(); return false }
   }
   const inlineImages = mountInlineImages(ctx, () => ({chatId:model.chatId,images:model.hasUser ? model.studio?.gallery : undefined}))
@@ -139,6 +145,8 @@ export function setup(ctx: SpindleFrontendContext) {
       if (msg.type === 'enhanced_prompt') {if (job.chat === model.chatId) {prompts.enhanced(job.chat,job.draftRevision,msg.prompt); model.prompt=prompts.get(job.chat)}}
       else if (msg.error || !msg.imageId) {if (job.chat === model.chatId) model.imageError=msg.error || 'No saved image was returned.'}
       else if (job.chat === ctx.getActiveChat().chatId) send({type:'get_state'})
+    } else if (msg.type === 'correction_error') {
+      if (msg.chatId === model.chatId) model.error=msg.message
     } else if (msg.type === 'error') {
       if (imageJob) { if (imageJob.chat === model.chatId) model.imageError=msg.message; imageJob=undefined; model.pending=undefined }
       else {model.error=msg.message; if (sent) {sent=undefined; model.saving='Not saved'}}

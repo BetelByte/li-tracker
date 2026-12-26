@@ -2,6 +2,7 @@ import { CYOA_TAGS, MACROS, type MacroName, type Settings, type TrackerState } f
 
 import { storySections, scansEnabled } from './sections'
 import { writerBrief } from './brief'
+import { visibleRevealLinks } from './correction-rules'
 
 export const TRACKER_SENTINEL = 'LI-TRACKER STATE'
 const clean = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -62,11 +63,12 @@ export function macroValues(state: TrackerState | null, settings: Settings): Rec
   if (t.npcs) out.li_npcs = section('NPCs', s.npcs.map(p => `${p.name}: ${[p.role,p.status,p.description].filter(Boolean).join('; ')}`))
   if (t.plots) out.li_plots = section('Plots', s.plots.map(p => `${p.title} (${p.revealed ? 'revealed' : `hidden, ${p.progress}%; unlock: ${p.unlock}`}) — ${p.detail}`))
   if (t.motives) out.li_motives = section('Motives', s.motives.map(p => `${p.who} wants ${p.wants}${p.why ? ` because ${p.why}` : ''}${p.status ? ` (${p.status})` : ''}`))
+  const reveals = t.plots && t.ledger ? visibleRevealLinks(s,s.ledger.revealedPlots) : []
   if (t.ledger) out.li_ledger = section('Ledger', [
     ...Object.entries(s.ledger.flags).map(([k,v]) => `${k}: ${v}`),
     `Last crossroads choice: ${s.cyoa.lastMajor ?? s.ledger.majorChoices.at(-1)?.choice ?? 'none yet'}`,
     ...(s.ledger.majorChoices.length ? ['Major choices:', ...s.ledger.majorChoices.map(p => p.choice)] : []),
-    ...(t.plots && s.ledger.revealedPlots.length ? [`Revealed plots: ${s.ledger.revealedPlots.join(', ')}`] : []),
+    ...(reveals.length ? [`Revealed plots: ${reveals.join(', ')}`] : []),
   ])
   if (!scansEnabled(settings)) return out
   out.li_tracker = [`${TRACKER_SENTINEL} — canon; stay consistent, never narrate this in the reply`, ...[
