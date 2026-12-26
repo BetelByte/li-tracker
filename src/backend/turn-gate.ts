@@ -14,6 +14,10 @@ export function storyRole(raw: unknown): 'user' | 'assistant' | null {
 const pageSize=128
 const opts={light:true,includeExtra:true,ownMetadataOnly:true} as const
 const index=(x:unknown):x is number=>typeof x==='number' && Number.isSafeInteger(x) && x>=0
+export function savedUserTurn(chat:string, raw:unknown): raw is {id:string;index_in_chat:number} {
+  const m=obj(raw)
+  return m.chat_id===chat && typeof m.id==='string' && !!m.id && index(m.index_in_chat) && storyRole(m)==='user'
+}
 export class TurnGate {
   first?:{id:string;index:number}
   private lookup?:Promise<void>
@@ -21,9 +25,9 @@ export class TurnGate {
   private epoch=0
   get armed() { return !!this.first }
   reset() { this.first=undefined; this.checked=false; this.lookup=undefined; this.epoch++ }
-  accept(raw:unknown) {
-    const m=obj(raw)
-    if(storyRole(m)!=='user' || typeof m.id!=='string' || !index(m.index_in_chat)) return false
+  accept(chat:string, raw:unknown) {
+    const m=raw
+    if(!savedUserTurn(chat,m)) return false
     if(!this.first || this.first.index>m.index_in_chat) this.first={id:m.id,index:m.index_in_chat}
     return true
   }
@@ -37,7 +41,7 @@ export class TurnGate {
       for(let offset=0;;offset+=pageSize){
         const rows=paged ? await api.chat.getMessages(chat,{...opts,offset,limit:pageSize}) : await api.chat.getMessages(chat)
         if(this.epoch!==epoch) return
-        if(rows.some(m=>this.accept(m)) || !paged || rows.length<pageSize) { this.checked=true; return }
+        if(rows.some(m=>this.accept(chat,m)) || !paged || rows.length<pageSize) { this.checked=true; return }
       }
     })().finally(()=>{if(this.epoch===epoch) this.lookup=undefined})
     return this.lookup

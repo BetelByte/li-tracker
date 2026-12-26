@@ -16,10 +16,11 @@ test('cached preview, macros and the interceptor agree across chats, accounts an
   const macros=new Map<string,(ctx:MacroInvocationContextDTO)=>string>(), events=new Map<string,(p:unknown,u:string)=>void>()
   let hook!:(m:LlmMessageDTO[],ctx:InterceptorContextDTO)=>Promise<LlmMessageDTO[]|{messages:LlmMessageDTO[]}>
   let frontend!:(p:FrontendMessage,uid:string)=>void
-  const api={permissions:{has:(name:string)=>['chats','interceptor','generation'].includes(name),onChanged:()=>{}},log:{info:()=>{},warn:(v:string)=>warnings.push(v)},
+  const api={permissions:{has:(name:string)=>['chats','chat_mutation','interceptor','generation'].includes(name),onChanged:()=>{}},log:{info:()=>{},warn:(v:string)=>warnings.push(v)},
     registerMacro:(m:{name:string;handler:(ctx:MacroInvocationContextDTO)=>string})=>macros.set(m.name,m.handler),
     registerInterceptor:(cb:typeof hook)=>{hook=cb;return ()=>{}},on:(name:string,cb:(p:unknown,u:string)=>void)=>{events.set(name,cb);return ()=>{}},
     storage:{getJson:async()=>null}, userStorage:{exists:async(p:string,u:string)=>records.has(`${u}/${p}`),getJson:async(p:string,o:{userId:string})=>records.get(`${o.userId}/${p}`),setJson:async(p:string,v:unknown,o:{userId:string})=>{stateWrites.push(p);records.set(`${o.userId}/${p}`,v)}},
+    chat:{getMessages:async(chat_id:string)=>[{chat_id,id:'user',is_user:true,role:'user',content:'Begin.',index_in_chat:0}]},
     chats:{get:async(id:string,uid:string)=>records.has(`${uid}/chats/${id}.json`)?{id}:null},
     onFrontendMessage:(cb:typeof frontend)=>{frontend=cb},sendToFrontend:(m:BackendMessage,uid:string)=>{if(m.type==='state') snapshots.set(uid,m)},
   }

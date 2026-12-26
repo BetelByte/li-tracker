@@ -12,7 +12,7 @@ test('cold gates verify stored roles outside the scan tail; another chat cannot 
   const old=Array.from({length:400},(_,i)=>row(String(i),false,'Assistant',i));old[139]=row('u',true,'Hello',139)
   const cold=[row('a',false,'Greeting',0),row('s',false,'System',1,{spindle_role:'system'}),row('file',true,'(attached)',2,{attachments:[{}]})]
   const pages:string[]=[]
-  const api={permissions:{has:()=>true},host:{capabilities:{'chat-lean-messages-v1':1}},chat:{getMessages:async(id:string,o:{offset:number;limit:number;tail?:number})=>{pages.push(`${id}:${o.offset}`);const rows=id==='old'?old:cold;return o.tail ? rows.slice(-o.tail) : rows.slice(o.offset,o.offset+o.limit)}}} as unknown as SpindleAPI
+  const api={permissions:{has:()=>true},host:{capabilities:{'chat-lean-messages-v1':1}},chat:{getMessages:async(id:string,o:{offset:number;limit:number;tail?:number})=>{pages.push(`${id}:${o.offset}`);const rows=(id==='old'?old:cold).map(m=>({...m,chat_id:id}));return o.tail ? rows.slice(-o.tail) : rows.slice(o.offset,o.offset+o.limit)}}} as unknown as SpindleAPI
   const a=new TurnGate(),b=new TurnGate();await a.check(api,'old');await b.check(api,'cold')
   expect(a.first).toEqual({id:'u',index:139});expect(b.armed).toBe(false);expect(pages).toEqual(['old:0','old:128','cold:0'])
   expect(await committedReply(api,'old',a,'138')).toBe(false);expect(await committedReply(api,'old',a,'140')).toBe(true)
@@ -32,7 +32,7 @@ test('greeting, switch from human to furry, first send, committed reply; stale p
   const api={permissions:{has:()=>true,onChanged:()=>{}},host:{capabilities:{'chat-lean-messages-v1':1}},log:{warn:(s:string)=>warn.push(s),info:()=>{}},on:(name:string,fn:(p:unknown,u:string)=>void)=>{events.set(name,fn);return ()=>{}},storage:{getJson:async()=>null},
     userStorage:{exists:async(p:string)=>files.has(p),getJson:async(p:string)=>files.get(p),setJson:async(p:string,v:unknown)=>{if(p===`chats/${id}.json`)writeCount++;files.set(p,structuredClone(v))}},
     chats:{getActive:async()=>({id}),get:async(chat:string,u:string)=>u!==uid||!rows[chat]?null:{id:chat,metadata:chat===id?{...meta}:{active_persona_id:'human'}}},
-    chat:{getMessages:async(chat:string,o?:{offset?:number;limit?:number;tail?:number})=>{const r=rows[chat];return structuredClone(o?.tail?r.slice(-o.tail):r.slice(o?.offset,(o?.offset??0)+(o?.limit??r.length))) }},
+    chat:{getMessages:async(chat:string,o?:{offset?:number;limit?:number;tail?:number})=>{const r=rows[chat].map(m=>({...m,chat_id:chat}));return structuredClone(o?.tail?r.slice(-o.tail):r.slice(o?.offset,(o?.offset??0)+(o?.limit??r.length))) }},
     personas:{getActive:async()=>{throw new Error('Global persona read')},get:async(p:string,u:string)=>{expect(u).toBe(uid);selected.push(p);return {id:p,name:p,description:`${p} description`}}},
     connections:{list:async()=>[{id:'test',model:'fixture',is_default:true}]},generate:{quiet:async(r:{messages:{content:string}[]})=>{payloads.push(r.messages[1].content);const n=payloads.length;if(n===1)await new Promise<void>(resolve=>{release=resolve});return {content:JSON.stringify({scene:{location:n===1?'Stale scan':'Correct scan'}})}}},
     imageGen:{generate:async()=>{requests.push('image');return {imageId:'image'}}},registerMacro:(m:{name:string;handler:(c:{chatId:string})=>string})=>macros.set(m.name,m.handler),registerInterceptor:(cb:typeof intercept)=>{intercept=cb;return ()=>{}},onFrontendMessage:(fn:typeof frontend)=>{frontend=fn},sendToFrontend:(m:BackendMessage)=>messages.push(m)}

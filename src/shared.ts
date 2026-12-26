@@ -417,6 +417,7 @@ export type BackendMessage =
       writerBrief: string
       permissions: Record<string, boolean>
       studio?: IllustrationView
+      studioError?: string
       hasUser: boolean
       waitingForFirstMessage?: boolean
     }
