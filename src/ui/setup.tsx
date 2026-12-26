@@ -5,6 +5,7 @@ import dockCss from './chat-dock.css' with { type: 'text' }
 import { mountChatDock } from './chat-dock'
 import { DEFAULT_SETTINGS, type BackendMessage, type FrontendMessage, type Settings } from '../shared'
 import { Drawer, showJournalOverview, type Model } from './drawer'
+import { pulseEnabled } from './scene-pulse'
 import { WeatherWidget } from './weather'
 import { mountMessages } from './messages'
 import { mountLauncher } from './launcher'
@@ -39,8 +40,21 @@ export function setup(ctx: SpindleFrontendContext) {
   const previewRevoked = new Set<string>()
   let imageJob: {id:string; chat: string; type: string; draftRevision:number} | undefined
   const listeners: Array<() => void> = []
+  let pulseVisit = 0
+  let confirmedPulseMode:Settings['scenePulseMode'] = 'off'
+  function pulseAvailable() {
+    const drawer = ctx.ui.events?.getDrawerState?.()
+    // A pulse request can overtake a settings write. Wait for the backend to confirm the mode first.
+    const savingMode = [draft,sent].some(p=>p?.enabled !== undefined || p?.scenePulseMode !== undefined)
+    return !savingMode && model.settings.scenePulseMode === confirmedPulseMode && (!drawer || (drawer.open && drawer.tabId === tab.tabId)) && !!model.chatId &&
+      model.chatId === ctx.getActiveChat().chatId && !!model.hasUser && !chatsRevoked && !!model.permissions.chats &&
+      !previewRevoked.has('chat_mutation') && !!model.permissions.chat_mutation && pulseEnabled(model.settings)
+  }
   const send = (msg: FrontendMessage) => {
     if (disposed) return false
+    if (msg.type === 'get_scene_pulse' || msg.type === 'snooze_scene_pulse' || msg.type === 'request_scene_nudge') {
+      if (!pulseAvailable() || msg.chatId !== model.chatId || (msg.type !== 'get_scene_pulse' && confirmedPulseMode !== 'nudge')) return false
+    }
     if (msg.type === 'get_state' && model.scanPending) checkingScan = true
     if (msg.type === 'correct_record') {
       if (msg.chatId !== model.chatId || msg.chatId !== ctx.getActiveChat().chatId) return false
@@ -79,7 +93,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (disposed) return
       const allowed=previewAllowed()
       if (!allowed) preview.close()
-      render(<Drawer preview={preview.view} previewAllowed={allowed} controlPreview={controlPreview} launcher={launcher} ctx={ctx} model={model} save={save} send={send} action={action} setPrompt={(p,origin) => {if (model.chatId) prompts.set(model.chatId,p,origin);model.prompt=p;queueRender()}} runImage={runImage} />,tab.root)
+      render(<Drawer pulseAvailable={pulseAvailable()} pulseVisit={pulseVisit} preview={preview.view} previewAllowed={allowed} controlPreview={controlPreview} launcher={launcher} ctx={ctx} model={model} save={save} send={send} action={action} setPrompt={(p,origin) => {if (model.chatId) prompts.set(model.chatId,p,origin);model.prompt=p;queueRender()}} runImage={runImage} />,tab.root)
       if (refreshSurfaces) { refreshSurfaces=false; renderWeather(); messages.refresh() }
     })
   }
@@ -90,6 +104,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (imageJob?.type === 'enhance_prompt') { imageJob=undefined; model.pending=undefined }
     }
     if (!next.enabled || next.scanMode!==model.settings.scanMode || next.spoilerGuard!==model.settings.spoilerGuard || Object.keys(model.settings.trackers).some(key=>model.settings.trackers[key as keyof Settings['trackers']]!==next.trackers[key as keyof Settings['trackers']])) preview.close()
+    if (!pulseEnabled(next) || model.settings.scenePulseMode !== next.scenePulseMode) model.scenePulse=undefined
     model.settings=next
   }
   function save(patch: Partial<Settings>) {
@@ -173,6 +188,7 @@ export function setup(ctx: SpindleFrontendContext) {
   function changeChat(chat: string | null) {
     if (chat === activeChat) return
     preview.close(); scans.changeChat(); clearScanCommand(); model.hasUser=undefined
+    model.scenePulse=undefined
     activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.writerBrief=undefined; model.waitingForFirstMessage=undefined; model.studio=undefined; model.studioError=undefined; model.prompt=chat ? prompts.get(chat) : undefined; inlineImages.refresh()
     model.error=undefined; model.scan=undefined; model.imageError=undefined; model.correctionResult=undefined
     queueRender()
@@ -181,6 +197,10 @@ export function setup(ctx: SpindleFrontendContext) {
     const msg = payload as BackendMessage
     if (!msg || typeof msg.type !== 'string') return
     if (disposed) return
+    if (msg.type === 'scene_pulse') {
+      if (!pulseAvailable() || msg.chatId !== model.chatId) return
+      model.scenePulse=msg; queueDrawer(); return
+    }
     if (msg.type === 'scan_preview') {
       if (!previewAllowed()) { if (preview.view) {preview.close(); queueRender()}; return }
       if (preview.receive(msg,model.scan)) queueDrawer()
@@ -191,7 +211,9 @@ export function setup(ctx: SpindleFrontendContext) {
       changeChat(chat)
       if (msg.hasUser && msg.chatId !== chat) return
       if (!msg.hasUser || !previewPermissions.every(p=>msg.permissions[p]) || msg.waitingForFirstMessage) preview.close()
-      if (!msg.hasUser || chatsRevoked || !msg.permissions.chats) { scans.changeChat(); clearScanCommand(); model.scan=undefined }
+      confirmedPulseMode = msg.settings.enabled ? msg.settings.scenePulseMode : 'off'
+      if (!msg.permissions.chat_mutation) model.scenePulse=undefined
+      if (!msg.hasUser || chatsRevoked || !msg.permissions.chats) { model.scenePulse=undefined; scans.changeChat(); clearScanCommand(); model.scan=undefined }
       else if (chat) updateScan(msg.scanStatus,true)
       if (!msg.hasUser) {prompts.clear(); model.prompt=undefined; imageJob=undefined; model.pending=undefined}
       model.state=msg.state; model.writerBrief=msg.hasUser && !chatsRevoked && msg.permissions.chats ? msg.writerBrief : undefined; model.waitingForFirstMessage=msg.waitingForFirstMessage; model.studio=visibleStudio(chat,msg,chatsRevoked,id=>readLocal(`gallery:${id}`,[])); model.permissions=msg.permissions; model.hasUser=msg.hasUser
@@ -234,16 +256,17 @@ export function setup(ctx: SpindleFrontendContext) {
       if (granted===false) previewRevoked.add(name)
       if (granted===true) previewRevoked.delete(name)
     }
+    if (previewRevoked.has('chat_mutation')) model.scenePulse=undefined
     if (previewRevoked.size) preview.close()
-    if (chatsRevoked) { model.writerBrief=undefined; scans.changeChat(); clearScanCommand(); model.scan=undefined }
+    if (chatsRevoked) { model.scenePulse=undefined; model.writerBrief=undefined; scans.changeChat(); clearScanCommand(); model.scan=undefined }
     model.studio=undefined; model.studioError=undefined; inlineImages.refresh(); queueRender(); request()
   }
   const onChat = () => {changeChat(ctx.getActiveChat().chatId);send({type:'get_state'})}
-  listeners.push(ctx.onBackendMessage(onBackend),ctx.events.on('CHAT_SWITCHED',onChat),ctx.events.on('CHAT_CHANGED',onChat),ctx.events.on('PERMISSION_CHANGED',onPermission),ctx.events.on('SPINDLE_PERMISSION_CHANGED',onPermission),tab.onActivate(request))
+  listeners.push(ctx.onBackendMessage(onBackend),ctx.events.on('CHAT_SWITCHED',onChat),ctx.events.on('CHAT_CHANGED',onChat),ctx.events.on('PERMISSION_CHANGED',onPermission),ctx.events.on('SPINDLE_PERMISSION_CHANGED',onPermission),tab.onActivate(()=>{pulseVisit++; queueDrawer(); request()}))
   const hidePreview = () => { if (preview.view) {preview.close(); queueRender()} }
   const onVisibility = () => { if (document.hidden) hidePreview() }
   const onLogout = () => {
-    preview.close(); clearScanCommand(); scans.changeChat(); model.scan=undefined; model.hasUser=false; queueRender()
+    preview.close(); clearScanCommand(); scans.changeChat(); model.scan=undefined; model.hasUser=false; model.scenePulse=undefined; queueRender()
   }
   listeners.push(ctx.events.on('USER_LOGGED_OUT',onLogout))
   if (ctx.ui.events?.onDrawerChange) listeners.push(ctx.ui.events.onDrawerChange(s=>{

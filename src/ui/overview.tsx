@@ -3,6 +3,7 @@ import type { Settings, Stat, TrackerState } from '../shared'
 import { Empty } from './primitives'
 import { Spoiler, visibleLedgerPlots } from './story'
 import { Weather } from './weather'
+import { ScenePulse, type PulseView } from './scene-pulse'
 
 export type DetailTab = 'Scene'|'Bonds'|'Secrets'|'Stats'|'NPCs'|'Plots'|'Motives'|'Ledger'
 
@@ -15,9 +16,9 @@ function Summary<T>({title, items, item, open, empty = 'Nothing recorded yet.'}:
   </article>
 }
 const stat = (s:Stat) => <><strong>{s.label}</strong> · {s.value}{s.max != null && typeof s.value === 'number' && ` / ${s.max}`}</>
-export function Overview({state:s, settings, open}: {state:TrackerState; settings:Settings; open:(tab:DetailTab|'Settings')=>void}) {
+export function Overview({state:s, settings, open, pulse}: {state:TrackerState; settings:Settings; open:(tab:DetailTab|'Settings')=>void; pulse?:PulseView}) {
   const t = settings.trackers
-  if (!settings.enabled || !Object.values(t).some(Boolean)) return <><Empty title={settings.enabled ? 'No trackers enabled' : 'Tracking is paused'} hint={settings.enabled ? 'Choose what to track in Settings.' : 'Turn on Li-Tracker to see your active trackers.'}/><button type="button" class="lit-btn" onClick={()=>open('Settings')}>Open Settings</button></>
+  if (!settings.enabled || !Object.values(t).some(Boolean)) return <>{settings.enabled && pulse && <ScenePulse {...pulse}/>}<Empty title={settings.enabled ? 'No trackers enabled' : 'Tracking is paused'} hint={settings.enabled ? 'Choose what to track in Settings.' : 'Turn on Li-Tracker to see your active trackers.'}/><button type="button" class="lit-btn" onClick={()=>open('Settings')}>Open Settings</button></>
   const {scene} = s
   const time = [scene.datetime, scene.timeOfDay === 'unknown' ? '' : scene.timeOfDay].filter(Boolean).join(' · ')
   const sceneRows = [scene.location, time].filter(Boolean)
@@ -26,6 +27,7 @@ export function Overview({state:s, settings, open}: {state:TrackerState; setting
   const plots = t.plots ? visibleLedgerPlots(s, settings.spoilerGuard) : []
   const ledger = [choice && `Last choice: ${choice}`, flags.length && `Flags: ${flags.slice(0,2).map(([k,v])=>`${k}: ${v}`).join(' · ')}${flags.length > 2 ? ` (+${flags.length-2})` : ''}`, plots.length && `Revealed plots: ${plots.length}`].filter(Boolean)
   return <><div class="lit-overview-intro"><span class="lit-overline">Field journal</span><h2>Overview</h2><p class="lit-desc">The latest observations from your active trackers.</p></div>
+    {pulse && <ScenePulse {...pulse}/>}
     {t.scene && <Summary title="Scene" items={sceneRows} item={v=>v} open={()=>open('Scene')} empty="No time or location recorded."/>}
     {t.weather && <Summary title="Weather" items={scene.weather ? [scene.weather] : []} item={v=><div class="lit-summary-weather"><Weather kind={scene.weatherKind} size={32}/>{v}</div>} open={()=>open('Scene')}/>}
     {t.outfits && <Summary title="Wardrobe" items={s.outfits} item={v=><><strong>{v.character}</strong>{v.look && ` · ${v.look}`}<p>{v.description}</p></>} open={()=>open('Scene')}/>}

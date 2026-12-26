@@ -26,6 +26,7 @@ export function settingsPatch(old: Settings, patch: unknown): Settings {
     scanTimeoutSeconds: int(p.scanTimeoutSeconds, old.scanTimeoutSeconds, SCAN_TIMEOUT_SECONDS.min, SCAN_TIMEOUT_SECONDS.max),
     tokenBudget: int(p.tokenBudget, old.tokenBudget, 256, 100000), trackers, spoilerGuard: bool(p.spoilerGuard, old.spoilerGuard),
     promptOutput: one(p.promptOutput, old.promptOutput, ['full','brief']),
+    scenePulseMode: one(p.scenePulseMode, old.scenePulseMode, ['off','observe','nudge']),
     autoInject: bool(p.autoInject, old.autoInject), injectDepth: int(p.injectDepth, old.injectDepth, 0, 1000), weatherWidget: bool(p.weatherWidget, old.weatherWidget),
     cyoa: { enabled: bool(c.enabled, old.cyoa.enabled), major: bool(c.major, old.cyoa.major), style: one(c.style, old.cyoa.style, ['single','multi']), count: int(c.count, old.cyoa.count, 2, 4), flavor: one(c.flavor, old.cyoa.flavor, ['generic','rpg','dating','vn']) },
     imageGen: { connectionId: connection(i.connectionId, old.imageGen.connectionId), model: text(i.model, old.imageGen.model), size: text(i.size, old.imageGen.size), quality: text(i.quality, old.imageGen.quality), style: text(i.style, old.imageGen.style), count: int(i.count, old.imageGen.count, 1, 10), enhancePrompt: bool(i.enhancePrompt, old.imageGen.enhancePrompt) },

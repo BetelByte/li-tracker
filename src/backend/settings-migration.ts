@@ -12,6 +12,6 @@ export async function accountSettings(api:SpindleAPI,uid:string,legacy:unknown):
     old.connectionId && api.permissions.has('generation') ? api.connections.list(uid).then(list=>list.some(c=>c.id===old.connectionId)).catch(()=>false) : false,
     old.imageGen.connectionId && api.permissions.has('image_gen') ? api.imageGen.getConnection(old.imageGen.connectionId,uid).then(c=>c?.id===old.imageGen.connectionId).catch(()=>false) : false,
   ])
-  const next={...old,enabled:false,autoInject:false,connectionId:text ? old.connectionId : null,model:text ? old.model : '',imageGen:{...old.imageGen,connectionId:image ? old.imageGen.connectionId : null,model:image ? old.imageGen.model : '',enhancePrompt:false}}
+  const next:Settings={...old,enabled:false,autoInject:false,scenePulseMode:'off',connectionId:text ? old.connectionId : null,model:text ? old.model : '',imageGen:{...old.imageGen,connectionId:image ? old.imageGen.connectionId : null,model:image ? old.imageGen.model : '',enhancePrompt:false}}
   await api.userStorage.setJson(path,next,{userId:uid});return next
 }

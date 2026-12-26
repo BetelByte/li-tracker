@@ -2,6 +2,8 @@ import type { InterceptorContextDTO, LlmMessageDTO, MacroDefinitionDTO, MacroInv
 import { DEFAULT_SETTINGS, MACROS, emptyState, type BackendMessage, type FrontendMessage, type ScanStatus, type Settings, type TrackerState } from './shared'
 import { macroValues, TRACKER_SENTINEL } from './backend/format'
 import { BRIEF_SENTINEL } from './backend/brief'
+import { PulseWindow, type PulseRow } from './backend/pulse-window'
+import { PULSE_WINDOW_ROWS } from './backend/pulse'
 import { drawerState, scansEnabled } from './backend/sections'
 import { harvest } from './backend/harvest'
 import { committedReply, findCommittedReply, latestSavedUserBefore, savedUserTurn, storyRole, TurnGate } from './backend/turn-gate'
@@ -33,6 +35,8 @@ interface Chat {
   id: string
   studio:ChatIllustrator
   gate:TurnGate
+  pulse?:PulseWindow
+  pulseRead?:{window:PulseWindow; version:number; promise:Promise<void>}
   events:Promise<unknown>
   studioError?:string
   state?: TrackerState
@@ -117,6 +121,43 @@ function publish(a: Account, session?: string) {
   const c = a.active && spindle.permissions.has('chats') ? a.chats.get(a.active) : undefined
   send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,scanStatus:c?.scanStatus ?? null,settings:a.settings,writerBrief:c?.values?.li_brief ?? '',studio:c?.studio.view,studioError:c?.studioError,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
 }
+// The writer hook never reads chat history. Warm a small window in the event/UI path;
+// host-stamped source IDs at assembly bind a new send to its actual next reply.
+function canObserve(c:Chat) {
+  const s=account(c.uid).settings
+  return s.enabled && s.scenePulseMode!=='off' && byChat.get(c.id)===c && c.gate.armed &&
+    spindle.permissions.has('chats') && spindle.permissions.has('chat_mutation')
+}
+function pulseRow(c:Chat, raw:unknown):PulseRow|null {
+  const m=obj(raw), role=storyRole(m), index=m.index_in_chat
+  if (!role || !validId(m.id) || m.chat_id!==c.id || typeof index!=='number' || !Number.isSafeInteger(index) || !c.gate.first || index<c.gate.first.index ||
+    (role==='user' ? !savedUserTurn(c.id,m) : !c.gate.after(m))) return null
+  return {role,id:m.id,index,content:m.content as string}
+}
+function publishPulse(c:Chat, session?:string) {
+  const a=account(c.uid)
+  if (!c.pulse || a.active!==c.id || !canObserve(c)) return
+  const pulse=c.pulse.view(a.settings,spindle.permissions.has('interceptor'))
+  if (a.settings.scenePulseMode==='nudge' && c.state?.cyoa.staged.length && a.settings.cyoa.enabled) pulse.delivery='A staged player choice takes priority. No nudge will be sent.'
+  send(a.uid,{type:'scene_pulse',chatId:c.id,pulse},session)
+}
+async function warmPulse(c:Chat) {
+  if (!canObserve(c)) return
+  const w=c.pulse ??= new PulseWindow(), version=w.version
+  if (w.ready) return
+  if (c.pulseRead?.window===w && c.pulseRead.version===version) return c.pulseRead.promise
+  // Older hosts cannot bound a history read. Learn from new saved sends there instead.
+  if (!spindle.host?.capabilities?.['chat-lean-messages-v1']) { w.replace([]); publishPulse(c); return }
+  const promise=(async()=>{
+    try {
+      const rows=await spindle.chat.getMessages(c.id,{light:true,includeExtra:true,ownMetadataOnly:true,tail:PULSE_WINDOW_ROWS})
+      if (w!==c.pulse || version!==w.version || !canObserve(c)) return
+      w.replace(rows.flatMap(m=>pulseRow(c,m) ?? [])); publishPulse(c)
+    } catch { /* Fail closed. A later user event or panel read can retry. */ }
+  })()
+  c.pulseRead={window:w,version,promise}
+  try { await promise } finally { if (c.pulseRead?.promise===promise) c.pulseRead=undefined }
+}
 function mutate(c: Chat, fn:(old:TrackerState, setGuard:(value:CorrectionGuard|undefined)=>void) => TrackerState | Promise<TrackerState>, beforeWrite?:()=>void): Promise<void> {
   const run = c.writes.then(async () => {
     const old = await load(c)
@@ -129,7 +170,7 @@ function mutate(c: Chat, fn:(old:TrackerState, setGuard:(value:CorrectionGuard|u
     c.state = next
     refreshMacros(c)
     const a = account(c.uid)
-    if (a.active === c.id) publish(a)
+    if (a.active === c.id) { publish(a); if (old.cyoa.staged.length!==next.cyoa.staged.length) publishPulse(c) }
   })
   c.writes = run.catch(() => {})
   return run
@@ -149,6 +190,7 @@ function gateChanged(c:Chat) {
 }
 async function loadPanel(c:Chat) {
   await checkGate(c) // Verify the owner before loading or publishing the separate gallery.
+  await warmPulse(c)
   try {await c.studio.load();c.studioError=undefined}
   catch {c.studioError='Could not read this chat’s illustration record. No automatic request can run. Reopen the journal to check again.'}
 }
@@ -370,7 +412,7 @@ spindle.on('FRONTEND_SESSION_CLOSED',(payload,uid)=>{
   if (uid && typeof session==='string' && session) for (const c of accounts.get(uid)?.chats.values() ?? []) c.job?.preview.disconnect(session)
 })
 spindle.on('USER_LOGGED_OUT',(_payload,uid)=>{
-  if (uid) for (const c of accounts.get(uid)?.chats.values() ?? []) c.job?.preview.disconnect()
+  if (uid) for (const c of accounts.get(uid)?.chats.values() ?? []) { c.pulse=undefined; c.job?.preview.disconnect() }
 })
 spindle.on('CHAT_SWITCHED',handler(async (payload:unknown,uid) => {
   if (!uid) return
@@ -386,6 +428,29 @@ function chatEvent(fn:(c:Chat,p:Record<string,unknown>,epoch:number)=>unknown|Pr
     c.events=c.events.then(()=>fn(c,p,epoch)).catch(report)
   })
 }
+// Do not put Pulse behind the scan/gallery event queue: normal assembly can start
+// before that queue drains. Only the verified warm window accepts a live saved send.
+function withPulse(event:string, next:(p:unknown,uid?:string)=>void) {
+  return (payload:unknown,uid?:string)=>{
+    const p=obj(payload), a=uid && accounts.get(uid), c=a && validId(p.chatId) && a.chats.get(p.chatId)
+    if (c && canObserve(c) && !p.authored && !p.isDryRun && !p.dryRun && !p.preview && (event!=='CHAT_CHANGED' || p.reattributedUserMessages)) {
+      const row=pulseRow(c,p.message), w=c.pulse
+      if (event==='MESSAGE_SENT' && !p.inserted) {
+        if (row && w?.ready && w.append(row)) publishPulse(c)
+        else if (row && w && !w.ready) { w.invalidate(); void warmPulse(c) } // Do not install a tail read that predates this send.
+      } else if (row && w?.ready && ['MESSAGE_EDITED','MESSAGE_SWIPED','SWIPE_EDITED'].includes(event) && w.update(row)) {
+        publishPulse(c)
+      } else if (event==='MESSAGE_EDITED' && w?.isNewPlaceholder(obj(p.message))) {
+        // Normal output can have a blank staged assistant row before assembly.
+      } else {
+        // Edits, deletions and swipe changes select evidence but never tick cooldowns.
+        w?.invalidate(); if (w) publishPulse(c)
+        void warmPulse(c)
+      }
+    }
+    next(payload,uid)
+  }
+}
 const messageSent=chatEvent(async(c,p,epoch)=>{
   const m=obj(p.message), role=storyRole(m)
   if (p.authored || !role || !validId(m.id) || (m.chat_id && m.chat_id!==c.id)) return
@@ -395,6 +460,7 @@ const messageSent=chatEvent(async(c,p,epoch)=>{
     c.revision++ // Supersede any slow scan using the previous turn's persona.
     if (!c.gate.armed || p.inserted) { c.gate.reset(); refreshMacros(c) }
     await checkGate(c) // Verify that a replayed or inserted first send is still present.
+    await warmPulse(c)
     return
   }
   await checkGate(c)
@@ -501,6 +567,21 @@ async function intercept(messages: LlmMessageDTO[], ctx: InterceptorContextDTO) 
     const note = staged.length ? `Private Li-Tracker note: apply these preparations now. Do not quote this note.\n${staged.map(p => `- ${p.title.replace(/\s+/g,' ')} (cost ${p.cost})`).join('\n')}` : ''
     const parts = [fullPlaced || briefPlaced ? '' : values.li_tracker,
       presetControlsCards || blocks.some(block => block.includes(values.li_cyoa)) ? '' : values.li_cyoa, note].filter(Boolean)
+    // Pulse exists only in the interceptor, never in a macro or stored Writer Brief.
+    // Current Lumiverse builds pass `dryRun`; the SDK names it `isDryRun`.
+    // Fail closed on missing/conflicting flags. No generation ID is needed: a
+    // nudge is spent at assembly, once per saved user send, not at completion.
+    const runtimeDry=obj(ctx).dryRun
+    const live=(ctx.isDryRun===false || runtimeDry===false) && (ctx.isDryRun===undefined || ctx.isDryRun===false) && (runtimeDry===undefined || runtimeDry===false)
+    if (settings.scenePulseMode==='nudge' && canObserve(c) && spindle.permissions.has('interceptor') && ctx.generationType==='normal' &&
+      live && !blocks.some(b=>b.includes('Private scene direction (do not quote):')) && !(settings.cyoa.enabled && c.state.cyoa.staged.length)) {
+      const suggestion=c.pulse?.take(messages)
+      if (suggestion) {
+        parts.push(`Private scene direction (do not quote): ${suggestion} Follow the player’s pace and limits; do not invent a threat or secret.`)
+        publishPulse(c)
+      }
+    }
+    if (settings.scenePulseMode==='nudge' && live && ctx.generationType==='normal' && settings.cyoa.enabled && c.state.cyoa.staged.length) c.pulse?.cancelManual()
     if (!parts.length) return messages
     if (staged.length && ctx.generationId && !ctx.isDryRun && spindle.permissions.has('generation')) {
       c.offered.set(ctx.generationId,c.stagedVersion)
@@ -519,10 +600,10 @@ let chatHooks:(()=>void)[]=[], generationHooks: (()=>void)[] = [], interceptorHo
 function syncHooks() {
   // 1.3 rejects subscriptions when their permission is absent. Subscribe again on grant.
   if (spindle.permissions.has('chats')) {
-    if (!chatHooks.length) chatHooks=[spindle.on('CHAT_CHANGED',chatEvent(async (c,p)=>{
+    if (!chatHooks.length) chatHooks=[spindle.on('CHAT_CHANGED',withPulse('CHAT_CHANGED',chatEvent(async (c,p)=>{
       if (!p.reattributedUserMessages) return // Selecting a persona is not input.
       c.revision++; c.lastInput=undefined; c.gate.reset(); gateChanged(c); await checkGate(c)
-    })),spindle.on('MESSAGE_SENT',messageSent),spindle.on('MESSAGE_DELETED',messageDeleted),...['MESSAGE_EDITED','MESSAGE_SWIPED','SWIPE_EDITED'].map(event=>spindle.on(event,editEvent(event)))]
+    }))),spindle.on('MESSAGE_SENT',withPulse('MESSAGE_SENT',messageSent)),spindle.on('MESSAGE_DELETED',withPulse('MESSAGE_DELETED',messageDeleted)),...['MESSAGE_EDITED','MESSAGE_SWIPED','SWIPE_EDITED'].map(event=>spindle.on(event,withPulse(event,editEvent(event))))]
   } else {chatHooks.forEach(fn=>fn());chatHooks=[]}
   if (spindle.permissions.has('generation')) {
     if (!generationHooks.length) generationHooks = [spindle.on('GENERATION_STARTED',generationStarted),spindle.on('GENERATION_ENDED',generationEnded),spindle.on('GENERATION_STOPPED',generationStopped)]
@@ -538,14 +619,16 @@ spindle.permissions.onChanged(({permission,granted}) => {
       for (const a of accounts.values()) for (const c of a.chats.values()) {
         c.studio.invalidate()
         if (!['images','image_gen'].includes(permission)) { c.revision++; cancelScan(c,'superseded') }
-        if (permission==='chat_mutation' || permission==='chats') { c.gate.reset(); refreshMacros(c); c.turns.clear(); c.forced=false; c.full=false }
+        if (permission==='chat_mutation' || permission==='chats') { c.pulse=undefined; c.gate.reset(); refreshMacros(c); c.turns.clear(); c.forced=false; c.full=false }
+        if (permission==='interceptor') c.pulse?.cancelManual()
         if (permission==='generation' || permission==='interceptor' || permission==='chats') { c.offered.clear(); c.starts.clear() }
       }
     }
     for (const a of accounts.values()) {
       if (permission === 'chats' && granted && a.active === null) a.active = undefined
       await findActive(a)
-      if (granted && (permission==='chats' || permission==='chat_mutation') && a.active) await checkGate(getChat(a,a.active))
+      if (granted && (permission==='chats' || permission==='chat_mutation') && a.active) { const c=getChat(a,a.active); await checkGate(c); await warmPulse(c) }
+      if (a.active && permission==='interceptor') publishPulse(getChat(a,a.active))
       publish(a)
     }
   }).catch(report)
@@ -586,11 +669,16 @@ async function frontend(payload: unknown, uid: string, session?: string) {
       const next = settingsPatch(a.settings,message.settings)
       await spindle.userStorage.setJson('settings.json',next,{userId:uid})
       // Reply format and future time limits do not change a running job's inputs.
-      const keepJobs = Object.keys(obj(message.settings)).every(k => k === 'promptOutput' || k === 'scanTimeoutSeconds')
+      const keepJobs = Object.keys(obj(message.settings)).every(k => k === 'promptOutput' || k === 'scanTimeoutSeconds' || k === 'scenePulseMode')
       a.settings = next
       if (!keepJobs) a.revision++
       for (const c of a.chats.values()) {
         refreshMacros(c)
+        if (!next.enabled || next.scenePulseMode==='off') c.pulse=undefined
+        else {
+          if (next.scenePulseMode!=='nudge' || !next.autoInject) c.pulse?.cancelManual()
+          if (a.active===c.id) { void warmPulse(c); publishPulse(c) }
+        }
         if (keepJobs) continue
         c.studio.invalidate()
         if (!scansEnabled(next)) cancelScan(c,'superseded')
@@ -635,6 +723,16 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   }
   await findActive(a)
   const c = a.active ? getChat(a,a.active) : undefined
+  if (message.type==='snooze_scene_pulse' || message.type==='get_scene_pulse' || message.type==='request_scene_nudge') {
+    if (!c || message.chatId!==c.id || !settings.enabled || settings.scenePulseMode==='off' || !spindle.permissions.has('chats')) return
+    if (message.type!=='get_scene_pulse' && (settings.scenePulseMode!=='nudge' || (await spindle.chats.getActive(uid))?.id!==c.id || a.active!==c.id || a.settings!==settings)) return
+    if (!canObserve(c)) {
+      send(uid,{type:'scene_pulse',chatId:c.id,pulse:{band:'learning',reason:'Waiting for verified chat access and a saved user turn.',suggestion:null,delivery:'Nothing will be sent.'}},session); return
+    }
+    if (message.type==='snooze_scene_pulse') (c.pulse ??= new PulseWindow()).pause()
+    if (message.type==='request_scene_nudge' && settings.autoInject && spindle.permissions.has('interceptor') && !(settings.cyoa.enabled && c.state?.cyoa.staged.length)) c.pulse?.request()
+    await warmPulse(c); publishPulse(c,message.type==='get_scene_pulse'?session:undefined); return
+  }
   if (message.type === 'get_state') {
     // A snapshot from the verified cache does not depend on another gallery or history RPC.
     if (c?.state && c.studio.view && c.gate.armed) { publish(a,session); return }
@@ -699,6 +797,7 @@ async function frontend(payload: unknown, uid: string, session?: string) {
       c.forced=true; c.full=retry ? !!prior.full : message.full!==false; queue(c,0,c.full); break
     }
     case 'reset_state':
+      c.pulse=undefined
       await c.studio.control({type:'illustration_control',chatId:c.id,action:'pause'}); c.revision++; c.stagedVersion++; c.turns.clear(); c.lastInput = undefined; c.scans = 0; c.forced = false; c.full = false
       cancelScan(c,'superseded'); c.scanStatus=idleScan(c.id,(c.scanStatus.seq ?? 0)+1)
       await mutate(c,(_old,setGuard) => {setGuard(undefined); return emptyState(c.id)}); break

@@ -51,6 +51,18 @@ The brief does not export private knowledge, motives, plots, flags, or the compl
 
 Concept credit: Prolix's **Lumiverse-SimTracker** inspired the separation of a detailed journal from a short writer-facing view. This projection and its wording were written for Li-Tracker.
 
+### Use Scene Pulse when the story starts to repeat
+
+In **Settings → Scene Pulse**, choose **Observe** to see a pacing check in Overview, or **Nudge** to also allow one short private direction in the next normal writer prompt. **Off** is the default. Observe needs `chats` and `chat_mutation` to read saved turns. Nudge delivery also needs **Auto-inject tracker state** and `interceptor`. No sidecar, `generation` permission, extra model request, or preset edit is required for Pulse.
+
+Overview shows **Learning**, **Steady**, or **Repeating**, the reason, the proposed direction (if any), and its delivery status. For example, three similar descriptions and three brief acknowledgments after longer replies can suggest: *Show one small consequence of an action already taken, leaving the player’s response open.* A short answer alone does not trigger a nudge. This is an English-language pattern check, not a measure of anyone’s interest.
+
+- **Keep this pace** pauses automatic nudges in this chat now and for the next 3 saved user sends. Edits and swipes do not use them up. The same cooldown follows an automatic or requested nudge.
+- **Nudge next reply** requests one direction without sending a message. It can override the automatic cooldown. A recent explicit limit, a staged choice, or an unverified chat takes priority. Cancel with **Keep this pace**, **Observe**, or **Off**.
+- **Added to prompt** does not mean the writer used the suggestion. A stopped request does not repeat it. Request another for a future normal reply if you want one. A preview or regeneration does not spend a nudge.
+
+Pulse keeps a small window of text-free features in memory. It writes no transcript, assessment, or pause counter to storage. Restarting clears the pause and pending requests. See [Scene Pulse: evidence and delivery limits](docs/scene-pulse.md).
+
 ## Scan modes and provider data
 
 | Mode | Work done | Extra model use |

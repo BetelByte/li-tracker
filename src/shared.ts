@@ -278,6 +278,7 @@ export interface Settings {
 
   /** Select the tracker data supplied to the reply. Does not change the journal or scans. */
   promptOutput: 'full' | 'brief'
+  scenePulseMode: 'off' | 'observe' | 'nudge'
   /** Inject the state block with the interceptor even when the preset has no macro */
   autoInject: boolean
   /** Depth from the end of chat history for auto-injection (0 = before history) */
@@ -317,6 +318,7 @@ export const DEFAULT_SETTINGS: Settings = {
   spoilerGuard: true,
   cyoa: { enabled: false, style: 'single', count: 3, flavor: 'generic', major: true },
   promptOutput: 'full',
+  scenePulseMode: 'off',
   autoInject: true,
   injectDepth: 0,
   weatherWidget: false,
@@ -427,7 +429,15 @@ export interface ScanPreviewMessage {
   truncated: boolean
 }
 
+export interface ScenePulseView {
+  band: 'learning' | 'steady' | 'repeating'
+  reason: string
+  suggestion: string | null
+  delivery: string
+}
+
 export type FrontendMessage =
+  | { type:'get_scene_pulse' | 'snooze_scene_pulse' | 'request_scene_nudge'; chatId:string }
   | { type: 'scan_preview_watch'; chatId:string; jobId:string; watchId:string; open:boolean }
   | { type: 'get_state' }
   | { type: 'save_settings'; settings: Partial<Settings> }
@@ -443,6 +453,7 @@ export type FrontendMessage =
 
 export type CorrectionResult = { type: 'correction_result'; chatId: string; requestId: string; error: string | null }
 export type BackendMessage =
+  | { type:'scene_pulse'; chatId:string; pulse:ScenePulseView }
   | ScanPreviewMessage
   | CorrectionResult
   | {

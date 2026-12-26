@@ -628,6 +628,14 @@
 .lit-overview-intro { padding:2px 3px 4px; }
 .lit-overview-intro .lit-overline { color:var(--lit-accent-ink); }
 .lit-overview-intro h2 { font-size:var(--lit-t22); }
+.lit-pulse { min-width:0; overflow-wrap:anywhere; }
+.lit-pulse p { margin-block:8px 0; }
+.lit-pulse-band { font-weight:700; color:var(--lit-accent-ink); }
+.lit-pulse-gauge { display:flex; gap:4px; margin-block:6px 12px; }
+.lit-pulse-gauge i { flex:1; height:5px; background:var(--lit-surface-3); border-radius:var(--lit-pill); }
+.lit-pulse-gauge i[data-active='true'] { background:var(--lit-accent-ink); }
+.lit-pulse-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,7.5rem),1fr)); gap:8px; margin-top:12px; }
+.lit-pulse-actions .lit-btn { min-width:0; min-height:44px; padding:6px; white-space:normal; }
 .lit-summary { border-inline-start:3px solid var(--lit-accent); padding:10px 14px 14px; }
 .lit-summary header { display:flex; gap:8px; align-items:center; justify-content:space-between; }
 .lit-summary-link { flex:none; min-height:38px; padding:0 4px; font-size:var(--lit-t12); font-weight:650; color:var(--lit-accent-ink); }

@@ -1,6 +1,7 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { Overview } from './overview'
+import type { PulseMessage } from './scene-pulse'
 import { CorrectionEditor } from './correction-editor'
 import type { CorrectionResult } from '../shared'
 import { JournalTabs, journalTabs, type Tab } from './journal-tabs'
@@ -18,7 +19,7 @@ import { SceneView, Bonds, Secrets, Stats, Npcs, Plots, Motives, Ledger, Cyoa } 
 
 export interface Model {
   chatId: string | null; state: TrackerState | null; settings: Settings; permissions: Record<string,boolean>; hasUser?: boolean; waitingForFirstMessage?:boolean
-  scanPending?: ScanIntent; scanNote?: string
+  scenePulse?: PulseMessage; scanPending?: ScanIntent; scanNote?: string
   correctionResult?: CorrectionResult; writerBrief?: string; studio?: IllustrationView; studioError?:string; options?: OptionsPayload; scan?: ScanStatus; error?: string; saving: string; prompt?: string; pending?: string; imageError?: string
 }
 // Call after host activation. If the root is not mounted yet, Overview is its initial view.
@@ -26,7 +27,7 @@ export function showJournalOverview(root: HTMLElement) {
   root.querySelector<HTMLButtonElement>('#lit-tab-Overview')?.click()
 }
 const Compass = () => <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m13.5 6.5-2 5-5 2 2-5z" stroke-linejoin="round"/></svg>
-export function Drawer({ preview, previewAllowed, controlPreview, launcher, ctx, model:m, save, send, action, setPrompt, runImage }: {preview?:PreviewView; previewAllowed?:boolean; controlPreview?:PreviewControl; launcher:{enabled:boolean;setEnabled:(enabled:boolean)=>void;resetPosition?:()=>void}; ctx:SpindleFrontendContext; model:Model; save:Save; send:(m:FrontendMessage)=>boolean; action:(m:FrontendMessage)=>void; setPrompt:(s:string,origin?:PromptOrigin)=>void; runImage:(type:'enhance_prompt'|'generate_image',prompt:string)=>void}) {
+export function Drawer({ pulseAvailable, pulseVisit, preview, previewAllowed, controlPreview, launcher, ctx, model:m, save, send, action, setPrompt, runImage }: {pulseAvailable:boolean; pulseVisit:number; preview?:PreviewView; previewAllowed?:boolean; controlPreview?:PreviewControl; launcher:{enabled:boolean;setEnabled:(enabled:boolean)=>void;resetPosition?:()=>void}; ctx:SpindleFrontendContext; model:Model; save:Save; send:(m:FrontendMessage)=>boolean; action:(m:FrontendMessage)=>void; setPrompt:(s:string,origin?:PromptOrigin)=>void; runImage:(type:'enhance_prompt'|'generate_image',prompt:string)=>void}) {
   const tabs = journalTabs(m.settings)
   const [selected, pick] = useState<Tab>('Overview')
   const [overviewVisit, newVisit] = useState(0)
@@ -54,7 +55,7 @@ export function Drawer({ preview, previewAllowed, controlPreview, launcher, ctx,
   const status = m.waitingForFirstMessage ? 'Waiting for your first message' : err ? 'Error' : waiting ? 'Connecting' : !m.settings.enabled ? 'Paused' : state.updatedAt ? `Updated ${ago(state.updatedAt)}` : 'Idle'
   const scanReady = !!m.chatId && ready && !m.waitingForFirstMessage && m.settings.enabled && Object.values(m.settings.trackers).some(Boolean) && !!m.permissions.chats
   const views = {
-    Overview: () => <Overview key={overviewVisit} state={state} settings={m.settings} open={choose}/>,
+    Overview: () => <Overview key={overviewVisit} state={state} settings={m.settings} open={choose} pulse={pulseAvailable && m.chatId && m.settings.scenePulseMode !== 'off' ? {chatId:m.chatId,mode:m.settings.scenePulseMode,message:m.scenePulse,send,visit:pulseVisit} : undefined}/>,
     Scene: () => <SceneView state={state} settings={m.settings} />, Bonds: () => <Bonds state={state} />, Secrets: () => <Secrets state={state} settings={m.settings} />,
     Stats: () => <Stats state={state} settings={m.settings} />, NPCs: () => <Npcs state={state} />, Plots: () => <Plots state={state} settings={m.settings} />,
     Motives: () => <Motives state={state} />, Ledger: () => <Ledger state={state} settings={m.settings} />, CYOA: () => <Cyoa state={state} settings={m.settings} send={send} />,
