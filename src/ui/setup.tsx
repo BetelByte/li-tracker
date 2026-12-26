@@ -12,6 +12,7 @@ import { visualScopeReduced } from '../illustrations'
 import { visibleStudio } from './gallery'
 import { PromptDrafts } from './prompt-drafts'
 import { ScanFeed, canRetry, canStop } from './scan-status'
+import { ScanPreview, type PreviewControl } from './scan-preview'
 import { mountInlineImages } from './inline-images'
 import { mark, readLocal, writeLocal } from './primitives'
 
@@ -34,6 +35,8 @@ export function setup(ctx: SpindleFrontendContext) {
   // Keep manual drafts in memory, scoped to this session and chat.
   const prompts = new PromptDrafts()
   let chatsRevoked = false
+  const previewPermissions = ['chats','generation','chat_mutation']
+  const previewRevoked = new Set<string>()
   let imageJob: {id:string; chat: string; type: string; draftRevision:number} | undefined
   const listeners: Array<() => void> = []
   const send = (msg: FrontendMessage) => {
@@ -45,17 +48,39 @@ export function setup(ctx: SpindleFrontendContext) {
     }
     try { ctx.sendToBackend(msg); return true } catch { model.error = 'Could not contact the tracker backend.'; queueRender(); return false }
   }
+  const preview = new ScanPreview(send)
+  function previewAllowed() {
+    const drawer=ctx.ui.events?.getDrawerState?.()
+    return !disposed && !!ctx.frontendSessionId && !document.hidden && (!drawer || (drawer.open && drawer.tabId===tab.tabId)) &&
+      !!model.hasUser && !!model.chatId && model.chatId===ctx.getActiveChat().chatId && !previewRevoked.size &&
+      previewPermissions.every(p=>model.permissions[p]) && !model.waitingForFirstMessage &&
+      model.settings.enabled && model.settings.scanMode!=='harvest' && Object.values(model.settings.trackers).some(Boolean)
+  }
+  const controlPreview:PreviewControl = (intent,scan,watchId) => {
+    if (scan.chatId!==model.scan?.chatId || scan.jobId!==model.scan.jobId || scan.runtimeId!==model.scan.runtimeId || preview.view?.watchId!==watchId) return
+    if (intent==='close') preview.close()
+    else {
+      if (!previewAllowed() || model.scanPending || !model.scan.running || (intent==='reconnect' && !preview.view)) return
+      if (intent==='reconnect') preview.close()
+      preview.open(model.scan)
+    }
+    queueRender()
+  }
   const inlineImages = mountInlineImages(ctx, () => ({chatId:model.chatId,images:model.hasUser ? model.studio?.gallery : undefined}))
   const messages = mountMessages(ctx, () => ({chatId: model.chatId, settings:model.settings, staged:model.state?.cyoa.staged ?? [],canSend:!!model.hasUser && model.permissions.generation !== false && !!ctx.composer && (ctx.host?.capabilities['composer-v1'] ?? 0) >= 1}), send, dock?.choices, inlineImages.attach)
   const launcher = mountLauncher(ctx, tab, queueRender, dock?.compass, () => showJournalOverview(tab.root))
-  function queueRender() {
+  let refreshSurfaces=false
+  function queueRender() { refreshSurfaces=true; queueDrawer() }
+  function queueDrawer() {
     if (queued || disposed) return
     queued = true
     queueMicrotask(() => {
       queued = false
       if (disposed) return
-      render(<Drawer launcher={launcher} ctx={ctx} model={model} save={save} send={send} action={action} setPrompt={(p,origin) => {if (model.chatId) prompts.set(model.chatId,p,origin);model.prompt=p;queueRender()}} runImage={runImage} />,tab.root)
-      renderWeather(); messages.refresh()
+      const allowed=previewAllowed()
+      if (!allowed) preview.close()
+      render(<Drawer preview={preview.view} previewAllowed={allowed} controlPreview={controlPreview} launcher={launcher} ctx={ctx} model={model} save={save} send={send} action={action} setPrompt={(p,origin) => {if (model.chatId) prompts.set(model.chatId,p,origin);model.prompt=p;queueRender()}} runImage={runImage} />,tab.root)
+      if (refreshSurfaces) { refreshSurfaces=false; renderWeather(); messages.refresh() }
     })
   }
   function setSettings(next: Settings) {
@@ -64,6 +89,7 @@ export function setup(ctx: SpindleFrontendContext) {
       prompts.reduceScope(); model.prompt=prompts.get(model.chatId)
       if (imageJob?.type === 'enhance_prompt') { imageJob=undefined; model.pending=undefined }
     }
+    if (!next.enabled || next.scanMode!==model.settings.scanMode || next.spoilerGuard!==model.settings.spoilerGuard || Object.keys(model.settings.trackers).some(key=>model.settings.trackers[key as keyof Settings['trackers']]!==next.trackers[key as keyof Settings['trackers']])) preview.close()
     model.settings=next
   }
   function save(patch: Partial<Settings>) {
@@ -90,6 +116,7 @@ export function setup(ctx: SpindleFrontendContext) {
     if (result === 'refresh') send({type:'get_state'})
     if (result !== 'accepted') return
     model.scan = scans.current
+    preview.status(model.scan)
     if (old?.runtimeId !== status?.runtimeId || old?.jobId !== status?.jobId || old?.running !== status?.running || status?.phase === 'saving') clearScanCommand()
     else if (snapshot && checkingScan) {
       clearScanCommand(); model.scanNote = 'No change confirmed. Check the current status before trying again.'
@@ -103,7 +130,8 @@ export function setup(ctx: SpindleFrontendContext) {
       if (model.scanPending || msg.chatId !== chat || model.scan?.jobId !== job || !(stop ? canStop(model.scan) : canRetry(model.scan))) return
       clearScanCommand(); model.scanPending = stop ? 'stop' : 'retry'; model.error = undefined
       // Latch before sending. Double taps and synchronous backend responses are safe.
-      if (!stop) flushSave()
+      if (stop) preview.close()
+      else flushSave()
       if (!send(msg)) clearScanCommand()
       else if (model.scanPending) ackTimer = setTimeout(()=>{
         model.scanNote = 'Waiting for confirmation.'; send({type:'get_state'}); queueRender()
@@ -119,6 +147,7 @@ export function setup(ctx: SpindleFrontendContext) {
       } catch { return }
     }
     if (chat !== ctx.getActiveChat().chatId || disposed) return
+    if (msg.type==='reset_state' || msg.type==='rescan') preview.close()
     model.error = undefined; flushSave(); send(msg.type==='rescan' ? {...msg,chatId:chat} : msg); queueRender()
   }
   function runImage(type: 'enhance_prompt'|'generate_image', prompt: string) {
@@ -143,7 +172,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   function changeChat(chat: string | null) {
     if (chat === activeChat) return
-    scans.changeChat(); clearScanCommand(); model.hasUser=undefined
+    preview.close(); scans.changeChat(); clearScanCommand(); model.hasUser=undefined
     activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.writerBrief=undefined; model.waitingForFirstMessage=undefined; model.studio=undefined; model.studioError=undefined; model.prompt=chat ? prompts.get(chat) : undefined; inlineImages.refresh()
     model.error=undefined; model.scan=undefined; model.imageError=undefined; model.correctionResult=undefined
     queueRender()
@@ -151,10 +180,17 @@ export function setup(ctx: SpindleFrontendContext) {
   function onBackend(payload: unknown) {
     const msg = payload as BackendMessage
     if (!msg || typeof msg.type !== 'string') return
+    if (disposed) return
+    if (msg.type === 'scan_preview') {
+      if (!previewAllowed()) { if (preview.view) {preview.close(); queueRender()}; return }
+      if (preview.receive(msg,model.scan)) queueDrawer()
+      return
+    }
     if (msg.type === 'state') {
       const chat = ctx.getActiveChat().chatId
       changeChat(chat)
       if (msg.hasUser && msg.chatId !== chat) return
+      if (!msg.hasUser || !previewPermissions.every(p=>msg.permissions[p]) || msg.waitingForFirstMessage) preview.close()
       if (!msg.hasUser || chatsRevoked || !msg.permissions.chats) { scans.changeChat(); clearScanCommand(); model.scan=undefined }
       else if (chat) updateScan(msg.scanStatus,true)
       if (!msg.hasUser) {prompts.clear(); model.prompt=undefined; imageJob=undefined; model.pending=undefined}
@@ -193,15 +229,33 @@ export function setup(ctx: SpindleFrontendContext) {
     if (p?.extensionId && p.extensionId !== 'li_tracker') return
     if (Array.isArray(p?.allGranted)) chatsRevoked=!p.allGranted.includes('chats')
     else if (p?.permission === 'chats') chatsRevoked=p.granted !== true
+    for (const name of previewPermissions) {
+      const granted = Array.isArray(p?.allGranted) ? p.allGranted.includes(name) : p?.permission===name ? p.granted===true : undefined
+      if (granted===false) previewRevoked.add(name)
+      if (granted===true) previewRevoked.delete(name)
+    }
+    if (previewRevoked.size) preview.close()
     if (chatsRevoked) { model.writerBrief=undefined; scans.changeChat(); clearScanCommand(); model.scan=undefined }
     model.studio=undefined; model.studioError=undefined; inlineImages.refresh(); queueRender(); request()
   }
   const onChat = () => {changeChat(ctx.getActiveChat().chatId);send({type:'get_state'})}
   listeners.push(ctx.onBackendMessage(onBackend),ctx.events.on('CHAT_SWITCHED',onChat),ctx.events.on('CHAT_CHANGED',onChat),ctx.events.on('PERMISSION_CHANGED',onPermission),ctx.events.on('SPINDLE_PERMISSION_CHANGED',onPermission),tab.onActivate(request))
+  const hidePreview = () => { if (preview.view) {preview.close(); queueRender()} }
+  const onVisibility = () => { if (document.hidden) hidePreview() }
+  const onLogout = () => {
+    preview.close(); clearScanCommand(); scans.changeChat(); model.scan=undefined; model.hasUser=false; queueRender()
+  }
+  listeners.push(ctx.events.on('USER_LOGGED_OUT',onLogout))
+  if (ctx.ui.events?.onDrawerChange) listeners.push(ctx.ui.events.onDrawerChange(s=>{
+    if (!s.open || s.tabId!==tab.tabId) hidePreview()
+    queueRender()
+  }))
+  document.addEventListener('visibilitychange',onVisibility); window.addEventListener('pagehide',hidePreview)
   const clock = setInterval(queueRender,60000)
   queueRender(); request()
   return () => {
-    disposed=true; clearScanCommand(); clearTimeout(saveTimer); clearTimeout(savedTimer); clearInterval(clock)
+    document.removeEventListener('visibilitychange',onVisibility); window.removeEventListener('pagehide',hidePreview)
+    preview.close(); disposed=true; clearScanCommand(); clearTimeout(saveTimer); clearTimeout(savedTimer); clearInterval(clock)
     listeners.forEach(fn => fn()); inlineImages.destroy(); messages.destroy(); launcher.destroy(); dock?.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
   }
 }

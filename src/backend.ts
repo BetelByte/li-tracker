@@ -9,6 +9,7 @@ import { applyCorrection } from './corrections'
 import { correctionStamp, guardKey, keepCorrections, loadGuard, markCorrection, unchangedEvidence, type CorrectionGuard } from './backend/correction-guard'
 import { connectionFor, generateText, queryState, readTurns, sameHistory, savedPersonaContext, type Turn } from './backend/scan'
 import { idleScan, SCAN_DEADLINE_MS, storySignature, waitForScan } from './backend/scan-job'
+import { ScanPreview } from './backend/scan-preview'
 import { int, loadState, obj, settingsPatch, text } from './backend/state'
 import { accountSettings } from './backend/settings-migration'
 import { ChatIllustrator } from './backend/illustrator'
@@ -26,7 +27,7 @@ const validId = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0
 let legacy:unknown=null
 const startup = spindle.storage.getJson<unknown>('settings.json',{fallback:null}).then(raw=>{legacy=raw}).catch(report)
 
-interface ScanJob { id:string; controller:AbortController; full:boolean; startedAt:number; timer?:ReturnType<typeof setTimeout>; deadline?:ReturnType<typeof setTimeout> }
+interface ScanJob { id:string; preview:ScanPreview; evidence?:{story:number; settings:number}; controller:AbortController; full:boolean; startedAt:number; timer?:ReturnType<typeof setTimeout>; deadline?:ReturnType<typeof setTimeout> }
 interface Chat {
   uid: string
   id: string
@@ -153,6 +154,7 @@ async function loadPanel(c:Chat) {
 }
 async function select(a: Account, id: string | null) {
   const revision = ++a.selection
+  if (a.active && a.active!==id) a.chats.get(a.active)?.job?.preview.disconnect()
   a.active = id
   if (id && spindle.permissions.has('chats')) await loadPanel(getChat(a,id))
   if (a.selection === revision) publish(a)
@@ -195,7 +197,7 @@ function sendStatus(c:Chat, job:ScanJob, phase:ScanStatus['phase'], fields:Parti
 }
 function finish(c:Chat, job:ScanJob, outcome:ScanStatus['outcome'], lastError:string|null=null) {
   if (c.job!==job) return
-  clearTimeout(job.timer); clearTimeout(job.deadline)
+  clearTimeout(job.timer); clearTimeout(job.deadline); job.preview.dispose()
   sendStatus(c,job,'idle',{outcome,lastError}); c.job=undefined
 }
 function cancelScan(c:Chat, outcome:'stopped'|'superseded') {
@@ -211,7 +213,13 @@ function queue(c: Chat, delay = 800, scope?:boolean) {
   if (!c.gate.armed || !scansEnabled(s) || (!c.forced && c.turns.size<s.scanEvery) || c.job) return
   // Keep the original scope and debounce deadline when more input arrives.
   const full=scope ?? (c.full || (s.fullRescanEvery>0 && (c.scans+1)%s.fullRescanEvery===0))
-  const job:ScanJob=c.job={id:crypto.randomUUID(),controller:new AbortController(),startedAt:Date.now(),full}
+  const id=crypto.randomUUID(), a=account(c.uid)
+  const preview=new ScanPreview(c.id,id,()=>a.active===c.id && c.job?.id===id && !c.job.controller.signal.aborted &&
+    !!c.state && c.gate.armed && a.settings.scanMode!=='harvest' && scansEnabled(a.settings) &&
+    (!c.job.evidence || (c.job.evidence.story===c.revision && c.job.evidence.settings===a.revision)) &&
+    spindle.permissions.has('chats') && spindle.permissions.has('generation') && spindle.permissions.has('chat_mutation'),
+    (frontendSessionId,msg)=>spindle.sendToFrontend(msg,c.uid,{frontendSessionId}))
+  const job:ScanJob=c.job={id,preview,controller:new AbortController(),startedAt:Date.now(),full}
   sendStatus(c,job,'queued')
   job.timer=setTimeout(()=>{if(c.job===job) void scan(c,job).catch(report)},delay)
 }
@@ -234,13 +242,21 @@ function remember(c: Chat, id: string) {
 async function scan(c: Chat, job:ScanJob) {
   const a=account(c.uid), s=a.settings, cfg=a.revision, revision=c.revision
   if (!c.gate.armed || !scansEnabled(s) || (!c.forced && c.turns.size<s.scanEvery)) { cancelScan(c,'superseded'); return }
+  job.evidence={story:revision,settings:cfg}
   const forced=c.forced, full=job.full, startedAt=job.startedAt, signal=job.controller.signal
   // Move the inputs into this job. Only *new* evidence can schedule a successor.
   const counted=new Set(c.turns); c.turns.clear(); c.forced=false; c.full=false
   const wait=<T>(p:Promise<T>)=>waitForScan(signal,p)
   job.deadline=setTimeout(()=>job.controller.abort(new DOMException('The tracker scan deadline expired.','TimeoutError')),SCAN_DEADLINE_MS)
   let lastError: string | null = null, outcome:ScanStatus['outcome']='completed'
-  const status = (phase:ScanStatus['phase'], batch?:number) => sendStatus(c,job,phase,{batch})
+  const status = (phase:ScanStatus['phase'], batch?:number) => {
+    if (batch && phase==='preparing') job.preview.start(batch,'waiting')
+    if (batch && phase==='querying') {
+      const canStream=typeof spindle.generate[s.model ? 'rawStream' : 'quietStream']==='function'
+      job.preview.start(batch,canStream ? 'stream' : 'buffered')
+    }
+    sendStatus(c,job,phase,{batch})
+  }
   const verifyRevision = () => {
     signal.throwIfAborted()
     if (c.job!==job || !c.gate.armed || c.revision!==revision || a.revision!==cfg || !scansEnabled(a.settings)) throw new StaleScan()
@@ -284,7 +300,10 @@ async function scan(c: Chat, job:ScanJob) {
       try {
         cards=await wait(cardContext(c,author))
         verifyRevision()
-        ;({state:result,model}=await wait(queryState(spindle,s,c.uid,result,newTurns,cards,full,verifyRevision,{signal,progress:status})))
+        ;({state:result,model}=await wait(queryState(spindle,s,c.uid,result,newTurns,cards,full,verifyRevision,{signal,progress:status,
+          onToken:(text,batch)=>{verifyRevision(); job.preview.append(batch,text)},
+          onFinal:(text,batch)=>{verifyRevision(); job.preview.final(batch,text)},
+        })))
       }
       catch (e) {
         verifyRevision()
@@ -337,6 +356,13 @@ function eventChat(payload: unknown, userId?: string) {
 function handler<T>(fn: (payload:T,uid?:string) => unknown | Promise<unknown>) {
   return (payload:T,uid?:string) => { void (uid ? account(uid).ready : startup).then(() => fn(payload,uid)).catch(report) }
 }
+spindle.on('FRONTEND_SESSION_CLOSED',(payload,uid)=>{
+  const session=obj(payload).frontendSessionId
+  if (uid && typeof session==='string' && session) for (const c of accounts.get(uid)?.chats.values() ?? []) c.job?.preview.disconnect(session)
+})
+spindle.on('USER_LOGGED_OUT',(_payload,uid)=>{
+  if (uid) for (const c of accounts.get(uid)?.chats.values() ?? []) c.job?.preview.disconnect()
+})
 spindle.on('CHAT_SWITCHED',handler(async (payload:unknown,uid) => {
   if (!uid) return
   const id = obj(payload).chatId
@@ -539,6 +565,13 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   if (!uid || typeof obj(payload).type !== 'string') return
   const a = account(uid), message = payload as FrontendMessage
   await a.ready
+  if (message.type==='scan_preview_watch') {
+    // uid and session come from the host transport, never from message fields.
+    if (!session || !validId(message.watchId) || typeof message.open!=='boolean') return
+    const c=a.chats.get(message.chatId)
+    if (c?.job && c.job.id===message.jobId) c.job.preview.watch(session,message.watchId,message.open)
+    return
+  }
   if (message.type === 'save_settings') {
     const pending = a.settingsWrites.then(async () => {
       const next = settingsPatch(a.settings,message.settings)

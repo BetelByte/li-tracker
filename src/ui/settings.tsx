@@ -25,7 +25,17 @@ function Model({ctx, s, save}: {ctx: SpindleFrontendContext; s: Settings; save: 
     try { handle.current = ctx.components.mountModelCombobox(root.current, { value: s.model, connection:{kind:'llm', id: s.connectionId ?? undefined}, onChange: model => currentSave.current({model}) }); return () => {handle.current?.destroy(); handle.current = undefined} } catch { /* Text override stays available. */ }
   }, [ctx, s.connectionId])
   useLayoutEffect(() => {if (handle.current?.getValue() !== s.model) handle.current?.update({value:s.model})}, [s.model])
-  return <><div class="lit-field" ref={root} /><Text label="Model override ID" hint="Leave blank to use the model from the connection." value={s.model} set={model => save({model})} /></>
+  return <><div class="lit-field" ref={root} /><Text label="Model override ID" hint="Leave blank to use the model from the connection." value={s.model} set={model => save({model})} />
+    <div class="lit-hint">
+      <h4>Sluushi’s tracker model picks</h4>
+      <p>The tracker sends its own extraction prompt, not the RP preset’s jailbreak. Sluushi favors fast scans and models less likely to refuse to summarize mature fictional scenes.</p>
+      <ul>
+        <li><strong>GLM 5.3 Flash — Recommended</strong></li>
+        <li>DeepSeek V4.1 Flash</li>
+        <li>Any abliterated model (a category, not a model ID)</li>
+      </ul>
+      <p>These picks are optional. Choose a scan connection and model manually. Your RP model stays unchanged.</p>
+    </div></>
 }
 export function SettingsView({ ctx, s, brief, options, save, action, canScan, canReset, saving }: {ctx: SpindleFrontendContext; s: Settings; brief: string; options?: OptionsPayload; save: Save; action: (message: FrontendMessage) => void; canScan: boolean; canReset: boolean; saving: string}) {
   const cyoa = (p: Partial<Settings['cyoa']>) => save({cyoa:{...s.cyoa,...p}})

@@ -5,6 +5,7 @@ import { CorrectionEditor } from './correction-editor'
 import type { CorrectionResult } from '../shared'
 import { JournalTabs, journalTabs, type Tab } from './journal-tabs'
 import { ScanStrip } from './scan-strip'
+import type { PreviewControl, PreviewView } from './scan-preview'
 import { canRetry, type ScanIntent } from './scan-status'
 import { emptyState, type FrontendMessage, type OptionsPayload, type ScanStatus, type Settings, type TrackerState } from '../shared'
 import { Images, scenePrompt } from './images'
@@ -25,7 +26,7 @@ export function showJournalOverview(root: HTMLElement) {
   root.querySelector<HTMLButtonElement>('#lit-tab-Overview')?.click()
 }
 const Compass = () => <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m13.5 6.5-2 5-5 2 2-5z" stroke-linejoin="round"/></svg>
-export function Drawer({ launcher, ctx, model:m, save, send, action, setPrompt, runImage }: {launcher:{enabled:boolean;setEnabled:(enabled:boolean)=>void;resetPosition?:()=>void}; ctx:SpindleFrontendContext; model:Model; save:Save; send:(m:FrontendMessage)=>boolean; action:(m:FrontendMessage)=>void; setPrompt:(s:string,origin?:PromptOrigin)=>void; runImage:(type:'enhance_prompt'|'generate_image',prompt:string)=>void}) {
+export function Drawer({ preview, previewAllowed, controlPreview, launcher, ctx, model:m, save, send, action, setPrompt, runImage }: {preview?:PreviewView; previewAllowed?:boolean; controlPreview?:PreviewControl; launcher:{enabled:boolean;setEnabled:(enabled:boolean)=>void;resetPosition?:()=>void}; ctx:SpindleFrontendContext; model:Model; save:Save; send:(m:FrontendMessage)=>boolean; action:(m:FrontendMessage)=>void; setPrompt:(s:string,origin?:PromptOrigin)=>void; runImage:(type:'enhance_prompt'|'generate_image',prompt:string)=>void}) {
   const tabs = journalTabs(m.settings)
   const [selected, pick] = useState<Tab>('Overview')
   const [overviewVisit, newVisit] = useState(0)
@@ -47,7 +48,7 @@ export function Drawer({ launcher, ctx, model:m, save, send, action, setPrompt, 
   const missing = Object.entries(m.permissions).filter(([,ok]) => !ok).map(([name]) => name)
   const waiting = m.hasUser === undefined
   const scan = m.scan
-  const expanded = scan && (scan.running || canRetry(scan) || scan.outcome === 'superseded')
+  const expanded = scan && (scan.running || preview?.complete || canRetry(scan) || scan.outcome === 'superseded')
   const err = m.error || scan?.lastError || ((!scan?.outcome && !scan?.running) ? state.scan.error : null)
   const tone = err ? 'err' : state.updatedAt && m.settings.enabled ? 'ok' : 'idle'
   const status = m.waitingForFirstMessage ? 'Waiting for your first message' : err ? 'Error' : waiting ? 'Connecting' : !m.settings.enabled ? 'Paused' : state.updatedAt ? `Updated ${ago(state.updatedAt)}` : 'Idle'
@@ -62,7 +63,7 @@ export function Drawer({ launcher, ctx, model:m, save, send, action, setPrompt, 
     Settings: () => <><div class="lit-card"><Toggle label="Floating journal button" hint="Show in chats on this device. You can also use Extras → Open Li-Tracker journal." value={launcher.enabled} set={launcher.setEnabled} />{launcher.resetPosition && <button type="button" class="lit-btn sm" onClick={launcher.resetPosition}>Reset compass position</button>}</div><SettingsView ctx={ctx} s={m.settings} brief={m.writerBrief ?? ''} options={m.options} save={save} action={action} canScan={scanReady && !scan?.running && !m.scanPending} canReset={!!m.chatId && ready && !scan?.running && !m.scanPending} saving={m.saving} /></>,
   }
   return <div class="lit-scope lit-panel"><header class="lit-header"><div class="lit-title-row"><span class="lit-logo"><Compass /></span><div class="lit-grow"><h1 class="lit-title">Li-Tracker</h1><p class="lit-subtitle">Story field journal</p></div>{!expanded && <span role="status" class={`lit-pill ${tone}`}><i class="lit-dot" />{status}</span>}<Toggle compact disabled={!ready} label="Enable Li-Tracker" value={m.settings.enabled} set={enabled => save({enabled})} /></div>
-    {expanded && scan && <ScanStrip scan={scan} pending={m.scanPending} note={m.scanNote} ready={scanReady} refresh={()=>send({type:'get_state'})}
+    {expanded && scan && <ScanStrip scan={scan} preview={preview} previewAllowed={previewAllowed} controlPreview={controlPreview} pending={m.scanPending} note={m.scanNote} ready={scanReady} refresh={()=>send({type:'get_state'})}
       act={(intent,s)=>{if (s.jobId) action(intent==='stop' ? {type:'stop_scan',chatId:s.chatId,jobId:s.jobId} : {type:'rescan',chatId:s.chatId,retryJobId:s.jobId})}} />}
     <JournalTabs names={tabs} tab={tab} choose={choose} strip={strip}/></header>
     <main ref={body} class="lit-body" id="lit-drawer-page" role="tabpanel" aria-labelledby={'lit-tab-'+tab} tabIndex={0} key={tab}

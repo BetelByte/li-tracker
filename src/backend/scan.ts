@@ -1,4 +1,4 @@
-import type { ConnectionProfileDTO, GenerationRequestDTO, LlmMessageDTO, SpindleAPI } from 'lumiverse-spindle-types'
+import type { ConnectionProfileDTO, GenerationRequestDTO, LlmMessageDTO, SpindleAPI, StreamChunkDTO } from 'lumiverse-spindle-types'
 import { emptyState, type Settings, type TrackerState } from '../shared'
 import { scansEnabled, storySections } from './sections'
 import { extractJson, mergeState, obj, text } from './state'
@@ -82,7 +82,22 @@ function trackerSchema(t: Settings['trackers']): Schema {
   return object(out)
 }
 
-export async function generateText(api: SpindleAPI, settings: Settings, userId: string, conn: ConnectionProfileDTO, messages: LlmMessageDTO[], maxTokens = 500, jobSignal?: AbortSignal) {
+type ScanGeneration = { onToken?: (text: string) => void }
+
+// Lumiverse 1.3.0 sends answer deltas and reasoning in separate chunks. Only
+// the terminal done.content is authoritative; never assemble a result from deltas.
+async function readGeneration(stream: AsyncIterable<StreamChunkDTO>, signal: AbortSignal, onToken: (text: string) => void) {
+  for await (const chunk of stream) {
+    signal.throwIfAborted() // A stalled host may resume after the local abort race.
+    if (chunk.type === 'done') return { content: chunk.content, finish_reason: chunk.finish_reason }
+    if (chunk.type === 'token' && typeof chunk.token === 'string' && chunk.token) {
+      onToken(chunk.token)
+    }
+  }
+  throw new Error('Missing terminal generation chunk.')
+}
+
+export async function generateText(api: SpindleAPI, settings: Settings, userId: string, conn: ConnectionProfileDTO, messages: LlmMessageDTO[], maxTokens = 500, jobSignal?: AbortSignal, scan?: ScanGeneration) {
   jobSignal?.throwIfAborted()
   const deadline = new AbortController()
   const signal = jobSignal ? AbortSignal.any([jobSignal, deadline.signal]) : deadline.signal
@@ -98,15 +113,34 @@ export async function generateText(api: SpindleAPI, settings: Settings, userId: 
   })
   try {
     const raw = { ...base, type:'raw' as const, provider:conn.provider, model:settings.model }
-    const pending = settings.model ? api.generate.raw(raw) : api.generate.quiet({ ...base, type:'quiet' })
+    const quiet = { ...base, type:'quiet' as const }
+    // Select exactly one RPC before dispatch. A missing stream method is a
+    // buffered route; a failed stream is an error, never a reason to retry.
+    const onToken = scan?.onToken
+    let pending: Promise<unknown>
+    if (settings.model) {
+      pending = onToken && typeof api.generate.rawStream === 'function'
+        ? readGeneration(api.generate.rawStream(raw), signal, onToken) : api.generate.raw(raw)
+    } else {
+      pending = onToken && typeof api.generate.quietStream === 'function'
+        ? readGeneration(api.generate.quietStream(quiet), signal, onToken) : api.generate.quiet(quiet)
+    }
     response = await Promise.race([pending, stopped])
+  } catch (error) {
+    // The caller reports and saves scan errors. Do not pass on the provider's
+    // message, stack, or cause. finally preserves the local cancellation reason.
+    if (scan) throw new Error('The side LLM request failed.')
+    throw error
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', stop)
     signal.throwIfAborted()
   }
   const r = obj(response)
-  if (r.finish_reason === 'length') throw new Error('The side LLM response reached its output limit.')
+  const finish = typeof r.finish_reason === 'string' ? r.finish_reason.toLowerCase() : ''
+  if (finish === 'length' || (scan && ['max_output_tokens','max_tokens'].includes(finish))) throw new Error('The side LLM response reached its output limit.')
+  // A successful RPC can carry a provider failure together with partial content.
+  if (scan && (r.error || ['error','failed','incomplete','cancelled','content_filter','safety','refusal'].includes(finish))) throw new Error('The side LLM request failed.')
   if (typeof r.content !== 'string' || !r.content.trim()) throw new Error('The side LLM returned no text.')
   return r.content.trim()
 }
@@ -117,12 +151,22 @@ const SYSTEM = (t: Settings['trackers']) => 'Maintain the FULL story TrackerStat
   + (t.weather ? ' Use clear/partly/cloudy/rain/storm/snow/fog/wind/heat/cold for weatherKind.' : '')
   + (t.scene ? ' Use morning/afternoon/evening/night/unknown for timeOfDay.' : '')
 
-type QueryOptions = { signal?: AbortSignal; progress?: (phase:'preparing'|'querying', batch:number) => void }
+type ScanObserver = (text:string, batch:number) => void
+interface QueryOptions {
+  signal?: AbortSignal
+  progress?: (phase:'preparing'|'querying', batch:number) => void
+  onToken?: ScanObserver // Visible answer deltas; streaming routes only.
+  onFinal?: ScanObserver // Complete visible answer; replace, do not append.
+}
 
 export async function queryState(api: SpindleAPI, settings: Settings, userId: string, previous: TrackerState, turns: Turn[], cards: unknown, full: boolean, signalCheck: () => void, options: QueryOptions = {}): Promise<{state: TrackerState; model: string}> {
   if (!scansEnabled(settings) || !turns.length) return { state: previous, model: '' }
   const check = () => { options.signal?.throwIfAborted(); signalCheck() }
   let batchNumber = 1
+  const observe = (observer:ScanObserver, text:string) => {
+    check()
+    try { observer(text,batchNumber) } catch { /* A failed preview must not fail the scan. */ }
+  }
   const report = (phase:'preparing'|'querying') => { check(); options.progress?.(phase,batchNumber) }
   report('preparing')
   const conn = await checked(check, () => connectionFor(api, settings, userId)), model = settings.model || conn.model
@@ -202,9 +246,13 @@ export async function queryState(api: SpindleAPI, settings: Settings, userId: st
     check()
     if (candidate.over) throw new Error('The tracker token budget is too small for the story context.')
     report('querying')
-    const parsed = extractJson(await checked(check, () => generateText(api,settings,userId,conn,[system,{role:'user',content:candidate.payload}],4000,options.signal)))
+    const { onToken } = options
+    const scan: ScanGeneration = onToken ? { onToken: text => observe(onToken,text) } : {}
+    const answer = await checked(check, () => generateText(api,settings,userId,conn,[system,{role:'user',content:candidate.payload}],4000,options.signal,scan))
+    const parsed = extractJson(answer)
     if (!parsed || !keys.some(k => Object.hasOwn(parsed,k) && (Array.isArray(parsed[k]) || Object.keys(obj(parsed[k])).length))) throw new Error('The side LLM did not return usable tracker JSON.')
     state = mergeState(state,parsed,settings)
+    if (options.onFinal) { observe(options.onFinal,answer); check() }
     if (!full) break
     index += batch.length
     if (index < lines.length) { batchNumber++; report('preparing') }

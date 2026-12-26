@@ -46,16 +46,18 @@ $('#close').onclick=()=>show(false)
 document.onkeydown=e=>{if(e.key==='Escape' && !journal.hidden) show(false)}
 draft.onfocus = draft.onblur = () => queueMicrotask(()=>keyboardListeners.forEach(fn=>fn()))
 const push = (v:BackendMessage) => backendListeners.forEach(fn=>fn(v))
-const permissions={chats:true,ui_panels:!query.has('no-panels'),generation:true,image_gen:true,images:true}
+const permissions={chats:true,chat_mutation:true,ui_panels:!query.has('no-panels'),generation:true,image_gen:true,images:true}
 const studio: IllustrationView = {enabled:false,every:4,used:0,last:'Off. No automatic requests.',profile:null,reference:null,gallery:[]}
 const chatListeners = new Set<()=>void>()
+const hostEvents = new Map<string,Set<(p?:unknown)=>void>>()
+const event = (name:string,p?:unknown)=>hostEvents.get(name)?.forEach(fn=>fn(p))
 const scan = query.has('scan') ? scanFixture(push,id=>{ chatId=id; state=emptyState(id); chatListeners.forEach(fn=>fn()) }) : undefined
-if (scan) Object.assign(window,{scanFixture:scan})
+if (scan) Object.assign(window,{scanFixture:scan,scanHostEvent:event})
 const snapshot=()=>push({type:'state',state,settings,scanStatus:scan?.status,writerBrief:writerBrief(state,settings),studio,chatId,hasUser:true,permissions})
 const ctx = {
   ui:{
     mount:()=>$('#dock').appendChild(document.createElement('div')),
-    registerDrawerTab:()=>({root:$('#drawer'),activate:()=>show(true),onActivate:(fn:()=>void)=>{activations.add(fn);return ()=>activations.delete(fn)},destroy:()=>{}}),
+    registerDrawerTab:()=>({root:$('#drawer'),tabId:'li-tracker',activate:()=>show(true),onActivate:(fn:()=>void)=>{activations.add(fn);return ()=>activations.delete(fn)},destroy:()=>{}}),
     registerInputBarAction:({label}:{label:string})=>({onClick:(fn:()=>void)=>{action.textContent=label;action.onclick=()=>{dismissExtras();fn()};return ()=>{action.onclick=null}},destroy:()=>{action.hidden=true}}),
     createFloatWidget:()=>{const el=document.createElement('div');el.id='widget';document.body.append(el);return {root:el,destroy:()=>el.remove()}},
     events:{getKeyboardState:keyboard, getDrawerState:drawer, onDrawerChange:(fn:(v:ReturnType<typeof drawer>)=>void)=>{drawerListeners.add(fn);return ()=>drawerListeners.delete(fn)}, onKeyboardChange:(fn:()=>void)=>{keyboardListeners.add(fn);return ()=>keyboardListeners.delete(fn)}},
@@ -63,13 +65,15 @@ const ctx = {
   dom:{addStyle:(css:string)=>{const s=document.createElement('style');s.textContent=css;document.head.append(s);return ()=>s.remove()},
     listMessageElements:()=>choice?[{messageId:replyId,element:bubble}]:[],
     inject:(el:HTMLElement)=>el.appendChild(document.createElement('span')),uninject:(el:HTMLElement)=>el.remove()},
-  host:{capabilities:{'composer-v1':1}},
+  frontendSessionId:query.has('legacy') ? undefined : 'mock-document',
+  host:{capabilities:{'composer-v1':1,'frontend-session-origin-v1':1}},
   messages:{getLatestMessageId:()=>choice?replyId:null,get:async()=>({id:replyId,chat_id:chatId,is_user:false,content:'<cyoa><choice>Check the tide clock</choice></cyoa>'})},
   composer:{getState:()=>({mounted:true,chatId,text:draftInput.value}),setText:(s:string)=>{draftInput.value=s},send:async()=>{bubble.dataset.sends=String(++sends);draftInput.value=''}},
-  getActiveChat:()=>({chatId}), events:{on:(name:string,fn:()=>void)=>{if(name==='CHAT_SWITCHED') chatListeners.add(fn); return ()=>chatListeners.delete(fn)},emit:()=>{}},
+  getActiveChat:()=>({chatId}), events:{on:(name:string,fn:()=>void)=>{const fns=name==='CHAT_SWITCHED' ? chatListeners : hostEvents.get(name) ?? new Set(); hostEvents.set(name,fns); fns.add(fn); return ()=>fns.delete(fn)},emit:()=>{}},
   onBackendMessage:(fn:(v:BackendMessage)=>void)=>{backendListeners.add(fn);return ()=>backendListeners.delete(fn)},
   sendToBackend:(m:FrontendMessage)=>{
     if(m.type==='get_state') snapshot()
+    else if(m.type==='scan_preview_watch') scan?.watches.push(m)
     else if(m.type==='stop_scan' || m.type==='rescan') scan?.command(m)
     else if(m.type==='save_settings'){settings={...settings,...m.settings};snapshot()}
     else if(m.type==='correct_record'){

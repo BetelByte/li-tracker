@@ -83,7 +83,10 @@ function fakeHost() {
     expect(job.jobId).toBeTruthy(); expect(job.runtimeId).toBeTruthy()
     return job
   }
-  return {api, active, rows, requests, command, event, statuses, latest, snapshot, send, end, manual, stop, retry, saved, saves, phase}
+  const frames = () => out.flatMap(({message:m,session,uid})=>m.type==='scan_preview' ? [{...m,session,uid}] : [])
+  const watch=(job:ScanStatus,session?:string,watchId='watch-A',open=true,uid=owner)=>
+    input({type:'scan_preview_watch',chatId:job.chatId,jobId:job.jobId!,watchId,open},uid,session)
+  return {api, active, rows, requests, command, event, statuses, latest, snapshot, send, end, manual, stop, retry, saved, saves, phase, frames, watch}
 }
 let instance=0
 function scenario(name:string, run:(h:ReturnType<typeof fakeHost>)=>Promise<void>) {
@@ -101,6 +104,50 @@ function scenario(name:string, run:(h:ReturnType<typeof fakeHost>)=>Promise<void
     }
   })
 }
+
+scenario('one stream: opt-in session snapshots before validation, one final write',async h=>{
+  const start=Promise.withResolvers<void>(), finish=Promise.withResolvers<void>()
+  let calls=0
+  Object.assign(h.api.generate,{async *quietStream(){
+    calls++; await start.promise
+    yield {type:'reasoning',token:'hidden reasoning'}
+    yield {type:'token',token:'{"scene":{"location":"Un'}
+    await finish.promise
+    yield {type:'token',token:'derpass"}}'}
+    yield {type:'done',content:'{"scene":{"location":"Underpass"}}',reasoning:'hidden reasoning',tool_calls:['hidden tool']}
+  }})
+  h.manual(); const job=await h.phase('querying'); expect(calls).toBe(1)
+  h.watch(job,undefined); h.watch(job,'guest-tab','guest',true,other)
+  h.watch({...job,chatId:second},'other-chat'); h.watch({...job,jobId:'stale'},'stale-tab')
+  h.watch(job,'tab-A'); await tick(); expect(h.frames()).toHaveLength(1)
+  expect(h.frames()[0]).toMatchObject({uid:owner,session:'tab-A',watchId:'watch-A',batch:1,mode:'stream',text:''})
+  start.resolve(); await tick(200)
+  expect(h.frames().at(-1)?.text).toBe('{"scene":{"location":"Un'); expect(h.saves()).toHaveLength(0)
+  expect(JSON.stringify(await h.snapshot())).not.toContain('Underpass'); expect(h.frames().every(f=>f.session==='tab-A')).toBe(true)
+  h.watch(job,'tab-B','old'); h.watch(job,'tab-B','new'); h.watch(job,'tab-B','old',false)
+  h.event('FRONTEND_SESSION_CLOSED',{frontendSessionId:'tab-A'}); await tick(); const before=h.frames().length
+  finish.resolve(); await until(()=>h.latest()?.outcome==='completed','validated stream commit')
+  expect(h.frames().slice(before).every(f=>f.session==='tab-B' && f.watchId==='new')).toBe(true)
+  expect(h.frames().at(-1)?.text).toBe('{"scene":{"location":"Underpass"}}')
+  expect(JSON.stringify(h.frames())).not.toContain('hidden'); expect(calls).toBe(1); expect(h.requests).toHaveLength(0)
+  expect(h.saves()).toHaveLength(1); expect(h.saved()?.scene.location).toBe('Underpass')
+  h.watch(job,'returning-tab'); await tick(); expect(h.frames().some(f=>f.session==='returning-tab')).toBe(false)
+})
+
+scenario('buffered response, switch, close, stop and retry do not replay preview consent',async h=>{
+  h.manual(); const job=await h.phase('querying'); h.watch(job,'tab'); await tick()
+  expect(h.frames().at(-1)).toMatchObject({text:'',mode:'buffered'})
+  h.active.set(owner,second); h.event('CHAT_SWITCHED',{chatId:second}); await tick()
+  h.watch(job,'wrong-tab'); await tick(); h.active.set(owner,chat); h.event('CHAT_SWITCHED',{chatId:chat}); await tick()
+  h.watch(job,'tab','closing'); await tick(); h.watch(job,'tab','closing',false); await tick()
+  const count=h.frames().length; h.stop(job); await until(()=>h.latest()?.outcome==='stopped','stop'); h.retry(job)
+  const next=await h.phase('querying'); expect(next.jobId).not.toBe(job.jobId)
+  h.watch(job,'stale-tab'); h.requests[0].reply('stale'); await tick(200); expect(h.frames()).toHaveLength(count)
+  h.watch(next,'retry-tab','retry'); await tick(); h.requests[1].reply('current'); await until(()=>h.latest()?.outcome==='completed','buffered completion')
+  expect(h.frames().slice(count).every(f=>f.session==='retry-tab' && f.watchId==='retry')).toBe(true)
+  expect(h.frames().at(-1)).toMatchObject({mode:'buffered',text:'{"scene":{"location":"current"}}'})
+  expect(h.requests).toHaveLength(2); expect(h.saves()).toHaveLength(1)
+})
 
 scenario('stop a queued job before it calls the model',async h=>{
   h.send(); const queued=await h.phase('queued')

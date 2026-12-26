@@ -76,14 +76,15 @@ for (const model of ['', 'override-model']) {
     const reject = async (request: GenerationRequestDTO) => { calls.push(request); throw failure }
     const api = {
       permissions: { has: () => true },
-      connections: { list: async () => [{ id:'prism', provider:'custom', model:'profile-model' }] },
+      connections: { list: async () => [{ id:'test-profile', provider:'custom', model:'profile-model' }] },
       generate: { raw:reject, quiet:reject },
     } as unknown as SpindleAPI
-    const result = queryState(api,{...DEFAULT_SETTINGS, connectionId:'prism', model},'user',emptyState('chat'),
+    const result = queryState(api,{...DEFAULT_SETTINGS, connectionId:'test-profile', model},'user',emptyState('chat'),
       [{id:'turn',role:'assistant',content:'We reached the station.'}],{},false,() => {})
-    await expect(result).rejects.toBe(failure)
+    // Provider diagnostics must not enter the scan status, log, or saved journal.
+    await expect(result).rejects.toMatchObject({message:'The side LLM request failed.'})
     expect(calls).toHaveLength(1)
-    expect(calls[0]).toMatchObject({ connection_id:'prism', type:model ? 'raw' : 'quiet' })
+    expect(calls[0]).toMatchObject({ connection_id:'test-profile', type:model ? 'raw' : 'quiet' })
     if (model) expect(calls[0]).toMatchObject({ provider:'custom', model })
     else expect(calls[0]).not.toHaveProperty('model')
     expect(calls[0].parameters).not.toHaveProperty('response_format')

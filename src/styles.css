@@ -170,6 +170,12 @@
 .lit-scan-copy small { font-variant-numeric:tabular-nums; }
 .lit-scan-strip .lit-scan-action { min-height:44px; min-width:44px; color:var(--lit-accent-ink); touch-action:manipulation; }
 .lit-scan-help { grid-column:1 / -1; }
+.lit-scan-viewer { grid-column:1 / -1; min-width:0; border-top:1px solid var(--lit-border); padding:4px 0; }
+.lit-scan-viewer .lit-btn.sm { min-height:44px; touch-action:manipulation; }
+.lit-scan-viewer small { display:block; color:var(--lit-muted); font-size:var(--lit-t12); }
+.lit-scan-viewer pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:min(18vh,9rem); overflow:auto; overscroll-behavior:contain; padding:6px; margin:4px 0; background:var(--lit-surface-2); user-select:text; }
+.lit-scan-viewer section { max-height:30vh; overflow:auto; overscroll-behavior:contain; }
+.lit-scan-viewer :focus-visible { outline:2px solid var(--lit-accent-ink); outline-offset:-2px; }
 .lit-scan-help button { min-height:44px; padding:0 4px; text-decoration:underline; color:var(--lit-accent-ink); }
 
 /* Segmented tabs */

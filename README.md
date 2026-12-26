@@ -73,6 +73,22 @@ The default scan uses up to 24 recent messages, runs after each assistant reply,
 
 Configure a text connection and its model in Lumiverse. In **Li-Tracker → Settings → Scanning**, select the profile under **Scan connection**. Leave **Model override ID** blank to use the profile model. Select **Sidecar** or **Both** and grant `generation`. Test in a disposable chat first. No provider or model access is included.
 
+### Sluushi’s tracker model picks
+
+For Sidecar and Both scans, the tracker sends its own extraction prompt, not the RP preset’s jailbreak. Sluushi favors fast scans and models less likely to refuse to summarize mature fictional scenes. These are personal picks, not requirements:
+
+- **GLM 5.3 Flash — Recommended**
+- **DeepSeek V4.1 Flash**
+- **Any abliterated model**. This is a category, not a model ID. Choose a specific model your connection offers.
+
+No pick is applied automatically. Selecting a tracker model does not change your RP model. Clear the override to use the scan connection’s model again.
+
+### Preview a side scan
+
+During a Sidecar or Both scan, select **View Live Response** beside the scan progress. The preview is hidden by default: model output can reveal secrets and plots. It shows the start of the current batch’s visible JSON, not a saved journal update. Only the completed, validated scan can update the journal from the model response.
+
+Some providers buffer the response. You may see no text until the batch ends. **Reconnect preview** watches the same scan; it does not send another model request. Select **Close preview** to hide the output. The preview is temporary and has no saved transcript.
+
 ## Choice cards and image limits
 
 - When the latest reply has an enabled choice card, tap the floating **Choices** button above the composer to see the same options as the inline card. Tap **Close choices** to collapse it without sending. For a single or Crossroads choice, select the option, then tap **Send choice** in either view. Clear or send an existing draft first.

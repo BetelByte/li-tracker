@@ -406,7 +406,21 @@ export interface ScanStatus {
   lastError: string | null
 }
 
+/** A transient snapshot for one open viewer. Never include it in state or scan_status. */
+export interface ScanPreviewMessage {
+  type: 'scan_preview'
+  chatId: string
+  jobId: string
+  watchId: string
+  seq: number
+  batch: number
+  mode: 'waiting' | 'stream' | 'buffered'
+  text: string
+  truncated: boolean
+}
+
 export type FrontendMessage =
+  | { type: 'scan_preview_watch'; chatId:string; jobId:string; watchId:string; open:boolean }
   | { type: 'get_state' }
   | { type: 'save_settings'; settings: Partial<Settings> }
   | { type: 'rescan'; chatId?: string; full?: boolean; retryJobId?: string }
@@ -421,6 +435,7 @@ export type FrontendMessage =
 
 export type CorrectionResult = { type: 'correction_result'; chatId: string; requestId: string; error: string | null }
 export type BackendMessage =
+  | ScanPreviewMessage
   | CorrectionResult
   | {
       type: 'state'
