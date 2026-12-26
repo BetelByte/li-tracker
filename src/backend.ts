@@ -4,8 +4,10 @@ import { macroValues, TRACKER_SENTINEL } from './backend/format'
 import { drawerState, scansEnabled } from './backend/sections'
 import { harvest } from './backend/harvest'
 import { committedReply, storyRole, TurnGate } from './backend/turn-gate'
+import { applyCorrection } from './corrections'
+import { correctionStamp, guardKey, keepCorrections, loadGuard, markCorrection, unchangedEvidence, type CorrectionGuard } from './backend/correction-guard'
 import { connectionFor, generateText, queryState, readTurns, sameHistory, type Turn } from './backend/scan'
-import { int, loadState, mergeState, obj, settingsPatch, text } from './backend/state'
+import { int, loadState, obj, settingsPatch, text } from './backend/state'
 import { accountSettings } from './backend/settings-migration'
 import { ChatIllustrator } from './backend/illustrator'
 import { bindingEligibility, referenceSupport, legacyManualParameters } from './backend/image-provider'
@@ -29,6 +31,7 @@ interface Chat {
   gate:TurnGate
   events:Promise<unknown>
   state?: TrackerState
+  correctionGuard?: CorrectionGuard
   loading?: Promise<TrackerState>
   values?: ReturnType<typeof macroValues>
   writes: Promise<unknown>
@@ -95,6 +98,7 @@ function load(c: Chat): Promise<TrackerState> {
     return spindle.storage.getJson<unknown>(path(c),{fallback:null}) // 0.1.0 migration, only after the owner check
   })().then(raw => {
     byChat.set(c.id,c)
+    c.correctionGuard = loadGuard(raw)
     c.state = loadState(c.id,raw)
     refreshMacros(c)
     return c.state
@@ -105,11 +109,14 @@ function publish(a: Account, session?: string) {
   const c = a.active ? a.chats.get(a.active) : undefined
   send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,settings:a.settings,studio:c?.studio.view,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
 }
-function mutate(c: Chat, fn:(old:TrackerState) => TrackerState | Promise<TrackerState>): Promise<void> {
+function mutate(c: Chat, fn:(old:TrackerState, setGuard:(value:CorrectionGuard|undefined)=>void) => TrackerState | Promise<TrackerState>): Promise<void> {
   const run = c.writes.then(async () => {
-    const old = await load(c), next = await fn(old)
-    if (next === old) return
-    await spindle.userStorage.setJson(path(c),next,{userId:c.uid})
+    const old = await load(c)
+    let guard = c.correctionGuard
+    const next = await fn(old, value=>{guard=value})
+    if (next === old && guard === c.correctionGuard) return
+    await spindle.userStorage.setJson(path(c),guard ? {...next,[guardKey]:guard} : next,{userId:c.uid})
+    c.correctionGuard = guard
     c.state = next
     refreshMacros(c)
     const a = account(c.uid)
@@ -187,14 +194,16 @@ async function scan(c: Chat) {
   try {
     status('reading')
     if (!spindle.permissions.has('chat_mutation')) throw new Error('Grant the chat_mutation permission to read chat messages.')
+    // Wait for any correction that has advanced the revision but not yet finished its write.
+    await c.writes
+    verifyRevision()
     const old = await load(c)
-    const selectedHistory=async()=>{
-      const rows=(await readTurns(spindle,c.id,s.scanDepth,full)).filter(t=>(t.index_in_chat??-1)>=(c.gate.first?.index??Infinity))
-      // A user can send again during the debounce. Do not attach that new persona to an older reply.
-      const end=rows.findLastIndex(t=>t.role==='assistant' && (forced || counted.includes(t.id)))
-      return rows.slice(0,end+1)
-    }
-    const turns=await selectedHistory()
+    // The correction stamp covers the history window, including any greeting. Only the
+    // committed story through the counted reply can supply scan text or a turn persona.
+    const history=await readTurns(spindle,c.id,s.scanDepth,full)
+    const rows=history.filter(t=>(t.index_in_chat??-1)>=(c.gate.first?.index??Infinity))
+    const end=rows.findLastIndex(t=>t.role==='assistant' && (forced || counted.includes(t.id)))
+    const turns=rows.slice(0,end+1)
     if (!turns.length) { for(const id of counted) c.turns.delete(id); return }
     verifyRevision()
     if (!forced && c.lastInput?.full === full && c.lastInput.settingsRevision === cfg && sameHistory(c.lastInput.turns,turns)) {
@@ -224,11 +233,19 @@ async function scan(c: Chat) {
       catch (e) { if (e instanceof StaleScan) throw e; lastError = errorText(e); report(e) }
     }
     status('merging')
-    await mutate(c,async current => {
+    await mutate(c,async (current,setGuard) => {
       verifyRevision()
-      if (!sameHistory(turns,await selectedHistory())) throw new StaleScan()
-      // A chat override or card can change while the side model runs, without a message event.
+      const guard=c.correctionGuard
+      if (guard && (!lastError || harvested)) {
+        if (await unchangedEvidence(spindle,c.id,guard,history,full,s.scanDepth)) {
+          result=keepCorrections(current,result,guard,s)
+          if (!guard.stamp) setGuard({...guard,stamp:await correctionStamp(spindle,c.id,s.scanDepth)})
+        } else setGuard(undefined)
+      }
+      // A chat override or card can change without a message event. Recheck both the
+      // card context and the window used for the guard before committing any changes.
       if (cards && JSON.stringify(cards)!==JSON.stringify(await cardContext(c,turns))) throw new StaleScan()
+      if (!sameHistory(history,await readTurns(spindle,c.id,s.scanDepth,full))) throw new StaleScan()
       verifyRevision()
       const success = !lastError || harvested
       const next = success ? { ...result, cyoa:current.cyoa } : current
@@ -451,6 +468,25 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   await a.settingsWrites
   const settings=a.settings
   if (message.type === 'list_options') { send(uid,{type:'options',options:await options(uid)},session); return }
+  if (message.type === 'correct_record') {
+    let error: string | null = null
+    try {
+      await findActive(a)
+      const c = a.active ? getChat(a,a.active) : undefined
+      if (!c || message.chatId !== c.id || !validId(message.requestId)) throw new Error('The active chat changed. Reopen the record.')
+      const selection = a.selection
+      await mutate(c,async (old,setGuard) => {
+        if (!spindle.permissions.has('chats') || (await spindle.chats.get(c.id,uid))?.id !== c.id || a.selection !== selection || a.active !== c.id) throw new Error('Cannot verify the active chat.')
+        const next = applyCorrection(old,a.settings,message)
+        const stamp = await correctionStamp(spindle,c.id,a.settings.scanDepth)
+        if ((await spindle.chats.getActive(uid))?.id !== c.id || !spindle.permissions.has('chats') || a.selection !== selection || a.active !== c.id || settings !== a.settings) throw new Error('The active chat, access, or tracker settings changed. Reopen the record.')
+        setGuard(markCorrection(c.correctionGuard,stamp,message,old,next))
+        c.revision++; c.studio.invalidate()
+        return {...next,updatedAt:Date.now()}
+      })
+    } catch (e) { error=errorText(e) }
+    send(uid,{type:'correction_result',requestId:message.requestId,chatId:message.chatId,error},session); return
+  }
   await findActive(a)
   const c = a.active ? getChat(a,a.active) : undefined
   if (message.type === 'get_state') {
@@ -505,14 +541,7 @@ async function frontend(payload: unknown, uid: string, session?: string) {
     case 'reset_state':
       await c.studio.control({type:'illustration_control',chatId:c.id,action:'pause'}); c.revision++; c.stagedVersion++; c.turns.clear(); c.lastInput = undefined; c.scans = 0; c.forced = false; c.full = false
       clearTimeout(c.timer); c.timer = undefined
-      await mutate(c,() => emptyState(c.id)); break
-    case 'update_state':
-      c.studio.invalidate()
-      await mutate(c,state => {
-        if (!a.settings.enabled) return state
-        c.revision++; if (obj(message.patch).cyoa !== undefined) c.stagedVersion++
-        return {...mergeState(state,message.patch,a.settings,'patch'),updatedAt:Date.now()}
-      }); break
+      await mutate(c,(_old,setGuard) => {setGuard(undefined); return emptyState(c.id)}); break
     case 'stage_pick': {
       const title = text(obj(message.pick).title), cost = int(obj(message.pick).cost,0,1,3)
       if (!title || !cost || typeof message.add !== 'boolean') throw new Error('Invalid preparation.')
