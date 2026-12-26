@@ -80,7 +80,9 @@ test('correct_record updates the brief and survives a delayed scan and restart o
     verifyBrief()
     lateScan.resolve();await wait('discard stale response',()=>idle()>0);verifyBrief()
     expect(saved().scan.lastAt).toBe(initial.scan.lastAt)
-    await wait('retry on unchanged history',()=>providerCalls===2 && !!saved().scan.lastAt)
+    await new Promise(r=>setTimeout(r,900));expect(providerCalls).toBe(1)
+    frontend({type:'rescan',chatId:chat,full:false},uid)
+    await wait('deliberate rescan on unchanged history',()=>providerCalls===2 && !!saved().scan.lastAt)
     verifyBrief();expect(saved().scene.weather).toBe('Mist')
     expect(saved().personaStats.map(r=>[r.id,r.value])).toEqual([['fleet','First']])
 

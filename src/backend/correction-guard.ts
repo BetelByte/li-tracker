@@ -39,7 +39,7 @@ async function fingerprint(turns: Turn[], savedNames = false) {
 }
 // Unversioned stamps used staging's selector. Reproduce that selector ONLY for
 // the digest. Never pass these rows to the gate, the card resolver or the model.
-async function stagingEvidence(api: SpindleAPI, chat:string, depth:number, full:boolean):Promise<Turn[]> {
+async function stagingEvidence(api: SpindleAPI, chat:string, depth:number, full:boolean, check?:()=>void):Promise<Turn[]> {
   // Read once. 0b60398 hashed every row; 28b7636 hashed selected rows with their persona IDs.
   const lean={light:true,includeExtra:true,ownMetadataOnly:true} as const
   if (!api.host?.capabilities?.['chat-lean-messages-v1']) {
@@ -49,6 +49,7 @@ async function stagingEvidence(api: SpindleAPI, chat:string, depth:number, full:
   if (!full) return api.chat.getMessages(chat,{...lean,tail:depth})
   const turns:Turn[]=[]
   for(let offset=0;;offset+=250) {
+    check?.()
     const page=await api.chat.getMessages(chat,{...lean,offset,limit:250})
     turns.push(...page)
     if(page.length<250) return turns
@@ -67,23 +68,23 @@ function stagingSelection(rows:Turn[]) {
     return {...m,personaId:user && typeof pid==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(pid) ? pid : undefined}
   })
 }
-export async function correctionStamp(api: SpindleAPI, chat: string, depth: number): Promise<Stamp|null> {
+export async function correctionStamp(api: SpindleAPI, chat: string, depth: number, check?:()=>void): Promise<Stamp|null> {
   if (!api.permissions.has('chat_mutation')) return null // Editing does not require access to messages.
-  const all = await readTurns(api,chat,depth,true)
+  const all = await readTurns(api,chat,depth,true,check)
   const full = await fingerprint(all,true)
   // Host paging applies depth before readTurns filters out system and hidden rows.
-  const tail = await readTurns(api,chat,depth,false)
+  const tail = await readTurns(api,chat,depth,false,check)
   return {full,tail:await fingerprint(tail,true),depth,version:2}
 }
-export async function unchangedEvidence(api: SpindleAPI, chat:string, guard:CorrectionGuard, turns:Turn[], full:boolean, depth:number) {
+export async function unchangedEvidence(api: SpindleAPI, chat:string, guard:CorrectionGuard, turns:Turn[], full:boolean, depth:number, check?:()=>void) {
   if (!guard.stamp) return true // No read permission at edit time. Establish a baseline on the next scan.
   const stamp=guard.stamp
   if (stamp.version === undefined) {
-    const rows=await stagingEvidence(api,chat,stamp.depth,full), expected=full ? stamp.full : stamp.tail
+    const rows=await stagingEvidence(api,chat,stamp.depth,full,check), expected=full ? stamp.full : stamp.tail
     return await fingerprint(stagingSelection(rows))===expected || await fingerprint(rows)===expected
   }
   if (full) return await fingerprint(turns,true) === stamp.full
-  const selected = depth === stamp.depth ? turns : await readTurns(api,chat,stamp.depth,false)
+  const selected = depth === stamp.depth ? turns : await readTurns(api,chat,stamp.depth,false,check)
   return await fingerprint(selected,true) === stamp.tail
 }
 export function markCorrection(guard:CorrectionGuard|undefined, stamp:Stamp|null, cmd:CorrectionCommand, old:TrackerState, next:TrackerState):CorrectionGuard|undefined {

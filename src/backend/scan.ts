@@ -16,15 +16,21 @@ function selected(chatId:string, rows:(Turn & {chat_id:string})[]):Turn[] {
     return savedUserTurn(chatId,m) ? [{...turn,...savedIdentity(m)}] : []
   })
 }
-export async function readTurns(api: SpindleAPI, chatId: string, depth: number, full: boolean): Promise<Turn[]> {
+// A late host reply must not start another request after the outer job ends.
+async function checked<T>(check: (() => void) | undefined, request: () => Promise<T>): Promise<T> {
+  check?.()
+  try { return await request() } finally { check?.() }
+}
+
+export async function readTurns(api: SpindleAPI, chatId: string, depth: number, full: boolean, signalCheck?: () => void): Promise<Turn[]> {
   if (!api.host?.capabilities?.['chat-lean-messages-v1']) {
-    const all = await api.chat.getMessages(chatId)
+    const all = await checked(signalCheck, () => api.chat.getMessages(chatId))
     return selected(chatId,full ? all : all.slice(-depth))
   }
-  if (!full) return selected(chatId,await api.chat.getMessages(chatId, { ...lean, tail: depth }))
+  if (!full) return selected(chatId,await checked(signalCheck, () => api.chat.getMessages(chatId, { ...lean, tail: depth })))
   const all: Turn[] = []
   for (let offset = 0;; offset += 250) {
-    const page = await api.chat.getMessages(chatId, { ...lean, limit: 250, offset })
+    const page = await checked(signalCheck, () => api.chat.getMessages(chatId, { ...lean, limit: 250, offset }))
     all.push(...selected(chatId,page))
     if (page.length < 250) return all
   }
@@ -76,15 +82,28 @@ function trackerSchema(t: Settings['trackers']): Schema {
   return object(out)
 }
 
-export async function generateText(api: SpindleAPI, settings: Settings, userId: string, conn: ConnectionProfileDTO, messages: LlmMessageDTO[], maxTokens = 500) {
-  const base = { messages, userId, connection_id: conn.id, reasoning: { source:'off' }, signal: AbortSignal.timeout(90_000),
+export async function generateText(api: SpindleAPI, settings: Settings, userId: string, conn: ConnectionProfileDTO, messages: LlmMessageDTO[], maxTokens = 500, jobSignal?: AbortSignal) {
+  jobSignal?.throwIfAborted()
+  const deadline = new AbortController()
+  const signal = jobSignal ? AbortSignal.any([jobSignal, deadline.signal]) : deadline.signal
+  const timer = setTimeout(() => deadline.abort(new DOMException('The side LLM call exceeded 90 seconds.', 'TimeoutError')), 90_000)
+  const base = { messages, userId, connection_id: conn.id, reasoning: { source:'off' }, signal,
     parameters: { max_tokens: maxTokens } } satisfies Omit<GenerationRequestDTO, 'type'>
   let response: unknown
-  if (settings.model) {
+  // Spindle sends the upstream cancel request, but can still wait for a host reply.
+  let stop!: () => void
+  const stopped = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason)
+    signal.addEventListener('abort', stop, {once:true})
+  })
+  try {
     const raw = { ...base, type:'raw' as const, provider:conn.provider, model:settings.model }
-    response = await api.generate.raw(raw)
-  } else {
-    response = await api.generate.quiet({ ...base, type:'quiet' })
+    const pending = settings.model ? api.generate.raw(raw) : api.generate.quiet({ ...base, type:'quiet' })
+    response = await Promise.race([pending, stopped])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stop)
+    signal.throwIfAborted()
   }
   const r = obj(response)
   if (r.finish_reason === 'length') throw new Error('The side LLM response reached its output limit.')
@@ -98,19 +117,33 @@ const SYSTEM = (t: Settings['trackers']) => 'Maintain the FULL story TrackerStat
   + (t.weather ? ' Use clear/partly/cloudy/rain/storm/snow/fog/wind/heat/cold for weatherKind.' : '')
   + (t.scene ? ' Use morning/afternoon/evening/night/unknown for timeOfDay.' : '')
 
-export async function queryState(api: SpindleAPI, settings: Settings, userId: string, previous: TrackerState, turns: Turn[], cards: unknown, full: boolean, signalCheck: () => void): Promise<{state: TrackerState; model: string}> {
+type QueryOptions = { signal?: AbortSignal; progress?: (phase:'preparing'|'querying', batch:number) => void }
+
+export async function queryState(api: SpindleAPI, settings: Settings, userId: string, previous: TrackerState, turns: Turn[], cards: unknown, full: boolean, signalCheck: () => void, options: QueryOptions = {}): Promise<{state: TrackerState; model: string}> {
   if (!scansEnabled(settings) || !turns.length) return { state: previous, model: '' }
-  const conn = await connectionFor(api, settings, userId), model = settings.model || conn.model
+  const check = () => { options.signal?.throwIfAborted(); signalCheck() }
+  let batchNumber = 1
+  const report = (phase:'preparing'|'querying') => { check(); options.progress?.(phase,batchNumber) }
+  report('preparing')
+  const conn = await checked(check, () => connectionFor(api, settings, userId)), model = settings.model || conn.model
   const schema = trackerSchema(settings.trackers), keys = Object.keys(obj(schema.properties))
   const system: LlmMessageDTO = { role:'system', content: `${SYSTEM(settings.trackers)}\nShape: ${JSON.stringify(schema)}` }
   // The budget is for story context. Limit cards and prior state so at least half remains for new turns.
   const maxChars = settings.tokenBudget * 4
   let tokenizer = typeof api.tokens?.countMessages === 'function'
+  const counts = new Map<string,number>() // One model and user per query.
   const count = async (content: string) => {
+    check()
+    const cached = counts.get(content)
+    if (cached !== undefined) return cached
+    let total = Math.ceil(content.length / 4)
     if (tokenizer) {
-      try { return (await api.tokens.countMessages([{role:'user',content}], { model: model || undefined, userId })).total_tokens } catch { tokenizer = false }
+      try { total = (await api.tokens.countMessages([{role:'user',content}], { model: model || undefined, userId })).total_tokens }
+      catch { tokenizer = false }
+      finally { check() } // Do not treat cancellation as tokenizer fallback.
+      counts.set(content,total)
     }
-    return Math.ceil(content.length / 4)
+    return total
   }
   const empty = JSON.stringify(storySections(emptyState(previous.chatId),settings.trackers))
   const lines = turns.flatMap(t => {
@@ -125,7 +158,7 @@ export async function queryState(api: SpindleAPI, settings: Settings, userId: st
   if (!full) lines.reverse()
   let state = previous, index = 0
   while (index < lines.length) {
-    signalCheck()
+    check()
     let context = JSON.stringify(cards ?? {})
     let prior = JSON.stringify(storySections(state,settings.trackers))
     // Truncated snapshots are excerpts, not output templates. The complete state stays in storage.
@@ -138,28 +171,43 @@ export async function queryState(api: SpindleAPI, settings: Settings, userId: st
       batch.push(lines[i]); length += lines[i].length + 4
     }
     if (!batch.length) batch = [lines[index]]
-    while (batch.length > 1 && await count(pack(batch)) > settings.tokenBudget) batch.length = Math.ceil(batch.length / 2)
-    if (await count(pack(batch)) > settings.tokenBudget) {
-      context = ''
-      while (prior.length > 64 && await count(pack(batch)) > settings.tokenBudget) prior = excerpt(prior, Math.floor(prior.length / 2))
+    const measure = async () => {
+      const payload = pack(batch)
+      return { payload, over: await count(payload) > settings.tokenBudget }
     }
-    if (await count(pack(batch)) > settings.tokenBudget) {
+    let candidate = await measure()
+    while (candidate.over && batch.length > 1) {
+      batch.length = Math.ceil(batch.length / 2)
+      candidate = await measure()
+    }
+    if (candidate.over) {
+      context = ''
+      candidate = await measure()
+      while (candidate.over && prior.length > 64) {
+        prior = excerpt(prior, Math.floor(prior.length / 2))
+        candidate = await measure()
+      }
+    }
+    if (candidate.over) {
       const line = batch[0]
       if (full && line.length > 64) {
         const split = Math.floor(line.length / 2)
         lines.splice(index,1,line.slice(0,split),line.slice(split)); continue
       }
-      while (!full && batch[0].length > 64 && await count(pack(batch)) > settings.tokenBudget) batch[0] = `…${batch[0].slice(-Math.floor(batch[0].length/2))}`
+      while (!full && candidate.over && batch[0].length > 64) {
+        batch[0] = `…${batch[0].slice(-Math.floor(batch[0].length/2))}`
+        candidate = await measure()
+      }
     }
-    const payload = pack(batch)
-    if (await count(payload) > settings.tokenBudget) throw new Error('The tracker token budget is too small for the story context.')
-    signalCheck()
-    const parsed = extractJson(await generateText(api,settings,userId,conn,[system,{role:'user',content:payload}],4000))
-    signalCheck()
+    check()
+    if (candidate.over) throw new Error('The tracker token budget is too small for the story context.')
+    report('querying')
+    const parsed = extractJson(await checked(check, () => generateText(api,settings,userId,conn,[system,{role:'user',content:candidate.payload}],4000,options.signal)))
     if (!parsed || !keys.some(k => Object.hasOwn(parsed,k) && (Array.isArray(parsed[k]) || Object.keys(obj(parsed[k])).length))) throw new Error('The side LLM did not return usable tracker JSON.')
     state = mergeState(state,parsed,settings)
     if (!full) break
     index += batch.length
+    if (index < lines.length) { batchNumber++; report('preparing') }
   }
   return { state, model }
 }

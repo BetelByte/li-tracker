@@ -13,7 +13,7 @@ export function storyRole(raw: unknown, {allowEmpty = false} = {}): 'user' | 'as
 const pageSize=128
 const opts={light:true,includeExtra:true,ownMetadataOnly:true} as const
 const index=(x:unknown):x is number=>typeof x==='number' && Number.isSafeInteger(x) && x>=0
-type SavedUserRow = {id:string; index_in_chat:number; name:string; extra?:unknown}
+type SavedUserRow = {id:string; index_in_chat:number; name:string; content:string; extra?:unknown}
 export function savedUserTurn(chat:string, raw:unknown): raw is SavedUserRow {
   const m=obj(raw)
   return m.chat_id===chat && typeof m.id==='string' && !!m.id.trim() && index(m.index_in_chat) &&
@@ -27,7 +27,7 @@ export function savedIdentity(row:SavedUserRow) {
 }
 
 // Only use a saved user before this reply. A newer send can already be in the tail.
-export async function latestSavedUserBefore(api:SpindleAPI, chat:string, replyIndex:number) {
+export async function latestSavedUserBefore(api:SpindleAPI, chat:string, replyIndex:number, check?:()=>void) {
   if (!index(replyIndex) || !replyIndex || !api.permissions.has('chat_mutation')) return null
   const latest=(rows:unknown[])=>{
     const user=rows.findLast((m): m is SavedUserRow=>savedUserTurn(chat,m) && m.index_in_chat<replyIndex)
@@ -38,6 +38,7 @@ export async function latestSavedUserBefore(api:SpindleAPI, chat:string, replyIn
   if (found || tail.length<pageSize) return found
   let last:ReturnType<typeof latest>=null
   for (let offset=0;;offset+=pageSize) {
+    check?.()
     const rows=await api.chat.getMessages(chat,{...opts,offset,limit:pageSize})
     last=latest(rows) ?? last
     // Rows are in chat order. A deleted row leaves an index gap, not an offset gap.
@@ -76,18 +77,24 @@ export class TurnGate {
 
 // Check the selected committed row, not the content in a queued ENDED payload.
 // A normal generation is at the tail. Edits can target older pages.
-export async function committedReply(api:SpindleAPI, chat:string, gate:TurnGate, id?:string, content?:unknown) {
-  if (!gate.armed || !api.permissions.has('chat_mutation')) return false
+export async function findCommittedReply(api:SpindleAPI, chat:string, gate:TurnGate, id?:string, content?:unknown, check?:()=>void) {
+  if (!gate.armed || !api.permissions.has('chat_mutation')) return undefined
   const matches=(m:{chat_id:string;id:string;content:string})=>m.chat_id===chat && !!m.id && gate.after(m) && storyRole(m)==='assistant' && (!id || m.id===id) && (content===undefined || content===m.content)
-  if (!api.host?.capabilities?.['chat-lean-messages-v1']) return (await api.chat.getMessages(chat)).some(matches)
-  const tail=await api.chat.getMessages(chat,{...opts,tail:16})
-  if(tail.some(matches)) return true
-  if(tail.length<16 || !gate.first || tail[0].index_in_chat<=gate.first.index+1) return false
+  if (!api.host?.capabilities?.['chat-lean-messages-v1']) return (await api.chat.getMessages(chat)).findLast(matches)
+  const tail=await api.chat.getMessages(chat,{...opts,tail:16}), found=tail.findLast(matches)
+  if(found) return found
+  if(tail.length<16 || !gate.first || tail[0].index_in_chat<=gate.first.index+1) return undefined
+  let last:(typeof tail)[number]|undefined
   // Page by row count, not index_in_chat. Deletes can leave gaps in the latter.
   for(let offset=0;;offset+=pageSize){
+    check?.()
     const rows=await api.chat.getMessages(chat,{...opts,offset,limit:pageSize})
-    if(rows.some(matches)) return true
+    last=rows.findLast(matches) ?? last
+    if(id && last) return last
     if(rows.length<pageSize || rows.some(m=>m.id===tail[0].id && m.chat_id===chat)) break
   }
-  return false
+  return last
+}
+export async function committedReply(api:SpindleAPI, chat:string, gate:TurnGate, id?:string, content?:unknown) {
+  return !!(await findCommittedReply(api,chat,gate,id,content))
 }

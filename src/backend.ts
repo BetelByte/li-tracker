@@ -4,10 +4,11 @@ import { macroValues, TRACKER_SENTINEL } from './backend/format'
 import { BRIEF_SENTINEL } from './backend/brief'
 import { drawerState, scansEnabled } from './backend/sections'
 import { harvest } from './backend/harvest'
-import { committedReply, latestSavedUserBefore, savedUserTurn, storyRole, TurnGate } from './backend/turn-gate'
+import { committedReply, findCommittedReply, latestSavedUserBefore, savedUserTurn, storyRole, TurnGate } from './backend/turn-gate'
 import { applyCorrection } from './corrections'
 import { correctionStamp, guardKey, keepCorrections, loadGuard, markCorrection, unchangedEvidence, type CorrectionGuard } from './backend/correction-guard'
 import { connectionFor, generateText, queryState, readTurns, sameHistory, savedPersonaContext, type Turn } from './backend/scan'
+import { idleScan, SCAN_DEADLINE_MS, storySignature, waitForScan } from './backend/scan-job'
 import { int, loadState, obj, settingsPatch, text } from './backend/state'
 import { accountSettings } from './backend/settings-migration'
 import { ChatIllustrator } from './backend/illustrator'
@@ -25,6 +26,7 @@ const validId = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0
 let legacy:unknown=null
 const startup = spindle.storage.getJson<unknown>('settings.json',{fallback:null}).then(raw=>{legacy=raw}).catch(report)
 
+interface ScanJob { id:string; controller:AbortController; full:boolean; startedAt:number; timer?:ReturnType<typeof setTimeout>; deadline?:ReturnType<typeof setTimeout> }
 interface Chat {
   uid: string
   id: string
@@ -40,14 +42,16 @@ interface Chat {
   revision: number
   turns: Set<string>
   recentIds: Set<string>
+  evidence: Map<string,string>
+  scanStatus:ScanStatus
+  job?:ScanJob
   lastInput?: { turns: Turn[]; authorKey: string; full: boolean; settingsRevision: number }
   scans: number
-  timer?: ReturnType<typeof setTimeout>
-  busy: boolean
   forced: boolean
   full: boolean
   stagedVersion: number
-  starts: Set<string>
+  starts: Map<string,string|undefined>
+  scanEpoch:number
   offered: Map<string,number>
 }
 interface Account { settings:Settings; ready:Promise<void>; settingsWrites:Promise<void>; revision:number; uid: string; active: string | null | undefined; selection: number; chats: Map<string,Chat> }
@@ -66,7 +70,7 @@ function getChat(a: Account, id: string): Chat {
   let c = a.chats.get(id)
   if (!c) {
     const studio=new ChatIllustrator(spindle,a.uid,id,()=>{if(a.active===id) publish(a)},()=>a.settings)
-    c = { uid:a.uid,id,studio,gate:new TurnGate(),events:Promise.resolve(),writes:Promise.resolve(),revision:0,turns:new Set(),recentIds:new Set(),scans:0,busy:false,forced:false,full:false,stagedVersion:0,starts:new Set(),offered:new Map() }
+    c = { uid:a.uid,id,studio,gate:new TurnGate(),events:Promise.resolve(),writes:Promise.resolve(),revision:0,turns:new Set(),recentIds:new Set(),evidence:new Map(),scanStatus:idleScan(id),scans:0,forced:false,full:false,stagedVersion:0,starts:new Map(),offered:new Map(),scanEpoch:0 }
     a.chats.set(id,c)
   }
   return c
@@ -110,14 +114,15 @@ function load(c: Chat): Promise<TrackerState> {
 }
 function publish(a: Account, session?: string) {
   const c = a.active && spindle.permissions.has('chats') ? a.chats.get(a.active) : undefined
-  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,settings:a.settings,writerBrief:c?.values?.li_brief ?? '',studio:c?.studio.view,studioError:c?.studioError,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
+  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,scanStatus:c?.scanStatus ?? null,settings:a.settings,writerBrief:c?.values?.li_brief ?? '',studio:c?.studio.view,studioError:c?.studioError,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
 }
-function mutate(c: Chat, fn:(old:TrackerState, setGuard:(value:CorrectionGuard|undefined)=>void) => TrackerState | Promise<TrackerState>): Promise<void> {
+function mutate(c: Chat, fn:(old:TrackerState, setGuard:(value:CorrectionGuard|undefined)=>void) => TrackerState | Promise<TrackerState>, beforeWrite?:()=>void): Promise<void> {
   const run = c.writes.then(async () => {
     const old = await load(c)
     let guard = c.correctionGuard
     const next = await fn(old, value=>{guard=value})
     if (next === old && guard === c.correctionGuard) return
+    beforeWrite?.()
     await spindle.userStorage.setJson(path(c),guard ? {...next,[guardKey]:guard} : next,{userId:c.uid})
     c.correctionGuard = guard
     c.state = next
@@ -159,10 +164,10 @@ async function findActive(a: Account) {
   const result = await spindle.chats.getActive(a.uid)
   if (revision === a.selection) await select(a,validId(result?.id) ? result.id : null)
 }
-async function scanAuthor(c:Chat, turns:Turn[]) {
+async function scanAuthor(c:Chat, turns:Turn[], check?:()=>void) {
   const reply=turns.at(-1)
   if (reply?.role!=='assistant' || reply.index_in_chat===undefined) return null
-  return turns.findLast(t=>t.role==='user') ?? await latestSavedUserBefore(spindle,c.id,reply.index_in_chat)
+  return turns.findLast(t=>t.role==='user') ?? await latestSavedUserBefore(spindle,c.id,reply.index_in_chat,check)
 }
 type Author = NonNullable<Awaited<ReturnType<typeof scanAuthor>>>
 const authorKey=(author:Author|null)=>JSON.stringify(author && [author.id,author.index_in_chat,author.personaId,author.speaker])
@@ -183,10 +188,41 @@ async function cardContext(c: Chat, author:Author) {
 }
 
 class StaleScan extends Error {}
-function queue(c: Chat, delay = 800) {
-  if (!c.gate.armed || !scansEnabled(account(c.uid).settings) || c.busy) return
-  if (c.timer) clearTimeout(c.timer)
-  c.timer = setTimeout(() => { c.timer = undefined; void scan(c).catch(report) },delay)
+function sendStatus(c:Chat, job:ScanJob, phase:ScanStatus['phase'], fields:Partial<ScanStatus>={}) {
+  if (c.job!==job) return
+  c.scanStatus={...idleScan(c.id,(c.scanStatus.seq ?? 0)+1),jobId:job.id,full:job.full,startedAt:job.startedAt,phase,running:phase!=='idle',...fields}
+  send(c.uid,{type:'scan_status',status:c.scanStatus})
+}
+function finish(c:Chat, job:ScanJob, outcome:ScanStatus['outcome'], lastError:string|null=null) {
+  if (c.job!==job) return
+  clearTimeout(job.timer); clearTimeout(job.deadline)
+  sendStatus(c,job,'idle',{outcome,lastError}); c.job=undefined
+}
+function cancelScan(c:Chat, outcome:'stopped'|'superseded') {
+  c.scanEpoch++ // Exclude scan inputs already in the asynchronous host-event queue.
+  c.forced=false; c.full=false; c.turns.clear()
+  const job=c.job
+  if (!job || c.scanStatus.phase==='saving') return // An issued storage write cannot be recalled.
+  job.controller.abort(new StaleScan())
+  finish(c,job,outcome)
+}
+function queue(c: Chat, delay = 800, scope?:boolean) {
+  const s=account(c.uid).settings
+  if (!c.gate.armed || !scansEnabled(s) || (!c.forced && c.turns.size<s.scanEvery) || c.job) return
+  // Keep the original scope and debounce deadline when more input arrives.
+  const full=scope ?? (c.full || (s.fullRescanEvery>0 && (c.scans+1)%s.fullRescanEvery===0))
+  const job:ScanJob=c.job={id:crypto.randomUUID(),controller:new AbortController(),startedAt:Date.now(),full}
+  sendStatus(c,job,'queued')
+  job.timer=setTimeout(()=>{if(c.job===job) void scan(c,job).catch(report)},delay)
+}
+function recordEvidence(c:Chat,id:string,stamp:string) {
+  c.evidence.set(id,stamp)
+  if(c.evidence.size>2000) c.evidence.delete(c.evidence.keys().next().value!)
+}
+async function changedEvidence(c:Chat, id:string, content:unknown, speaker?:unknown, persona?:unknown) {
+  const stamp=await storySignature(content,speaker,persona)
+  if (c.evidence.get(id)===stamp) return false
+  recordEvidence(c,id,stamp); return true
 }
 function remember(c: Chat, id: string) {
   if (!c.recentIds.has(id)) {
@@ -195,37 +231,39 @@ function remember(c: Chat, id: string) {
     if (c.recentIds.size > 2000) c.recentIds.delete(c.recentIds.values().next().value!)
   }
 }
-async function scan(c: Chat) {
+async function scan(c: Chat, job:ScanJob) {
   const a=account(c.uid), s=a.settings, cfg=a.revision, revision=c.revision
-  if (!c.gate.armed || c.busy || !scansEnabled(s)) return
-  const forced = c.forced, requestedFull = c.full
-  if (!forced && c.turns.size < s.scanEvery) return
-  c.busy = true; c.forced = false; c.full = false
-  const counted = [...c.turns], startedAt = Date.now()
-  const full = requestedFull || (s.fullRescanEvery > 0 && (c.scans+1) % s.fullRescanEvery === 0)
-  let lastError: string | null = null
-  const status = (phase: ScanStatus['phase']) => send(c.uid,{type:'scan_status',status:{chatId:c.id,running:phase!=='idle',phase,startedAt,lastError}})
-  const verifyRevision = () => { if (!c.gate.armed || c.revision !== revision || a.revision !== cfg || !a.settings.enabled) throw new StaleScan() }
+  if (!c.gate.armed || !scansEnabled(s) || (!c.forced && c.turns.size<s.scanEvery)) { cancelScan(c,'superseded'); return }
+  const forced=c.forced, full=job.full, startedAt=job.startedAt, signal=job.controller.signal
+  // Move the inputs into this job. Only *new* evidence can schedule a successor.
+  const counted=new Set(c.turns); c.turns.clear(); c.forced=false; c.full=false
+  const wait=<T>(p:Promise<T>)=>waitForScan(signal,p)
+  job.deadline=setTimeout(()=>job.controller.abort(new DOMException('The tracker scan deadline expired.','TimeoutError')),SCAN_DEADLINE_MS)
+  let lastError: string | null = null, outcome:ScanStatus['outcome']='completed'
+  const status = (phase:ScanStatus['phase'], batch?:number) => sendStatus(c,job,phase,{batch})
+  const verifyRevision = () => {
+    signal.throwIfAborted()
+    if (c.job!==job || !c.gate.armed || c.revision!==revision || a.revision!==cfg || !scansEnabled(a.settings)) throw new StaleScan()
+  }
   try {
     status('reading')
     if (!spindle.permissions.has('chat_mutation')) throw new Error('Grant the chat_mutation permission to read chat messages.')
     // Wait for any correction that has advanced the revision but not yet finished its write.
-    await c.writes
+    await wait(c.writes)
     verifyRevision()
-    const old = await load(c)
+    const old = await wait(load(c))
     // The correction stamp covers the history window, including any greeting. Only the
     // committed story through the counted reply can supply scan text or a turn persona.
-    const history=await readTurns(spindle,c.id,s.scanDepth,full)
+    const history=await wait(readTurns(spindle,c.id,s.scanDepth,full,verifyRevision))
     const rows=history.filter(t=>(t.index_in_chat??-1)>=(c.gate.first?.index??Infinity))
-    const end=rows.findLastIndex(t=>t.role==='assistant' && (forced || counted.includes(t.id)))
+    const end=rows.findLastIndex(t=>t.role==='assistant' && (forced || counted.has(t.id)))
     const turns=rows.slice(0,end+1)
-    if (!turns.length) { for(const id of counted) c.turns.delete(id); return }
-    const author=await scanAuthor(c,turns)
-    if (!author) { for (const id of counted) c.turns.delete(id); return }
+    if (!turns.length) return
+    const author=await wait(scanAuthor(c,turns,verifyRevision))
+    if (!author) return
     const key=authorKey(author)
     verifyRevision()
     if (!forced && c.lastInput?.full === full && c.lastInput.settingsRevision === cfg && c.lastInput.authorKey===key && sameHistory(c.lastInput.turns,turns)) {
-      for (const id of counted) c.turns.delete(id)
       return
     }
     const priorTurns = new Map(c.lastInput?.turns.map(t => [t.id,t]))
@@ -242,28 +280,33 @@ async function scan(c: Chat) {
       harvested = s.scanMode === 'harvest' || ['scene','outfits','relationships','secrets','plots','ledger','stats','personaStats','npcs','motives'].some(k => JSON.stringify(obj(result)[k]) !== JSON.stringify(obj(old)[k]))
     }
     if (s.scanMode !== 'harvest') {
-      status('querying')
+      status('preparing')
       try {
-        cards=await cardContext(c,author)
-        ;({state:result,model}=await queryState(spindle,s,c.uid,result,newTurns,cards,full,verifyRevision))
+        cards=await wait(cardContext(c,author))
+        verifyRevision()
+        ;({state:result,model}=await wait(queryState(spindle,s,c.uid,result,newTurns,cards,full,verifyRevision,{signal,progress:status})))
       }
-      catch (e) { if (e instanceof StaleScan) throw e; lastError = errorText(e); report(e) }
+      catch (e) {
+        verifyRevision()
+        if (e instanceof StaleScan || (e as Error)?.name==='TimeoutError') throw e
+        lastError=errorText(e); outcome='error'; report(e)
+      }
     }
     status('merging')
-    await mutate(c,async (current,setGuard) => {
+    await wait(mutate(c,async (current,setGuard) => {
       verifyRevision()
       const guard=c.correctionGuard
       if (guard && (!lastError || harvested)) {
-        if (await unchangedEvidence(spindle,c.id,guard,history,full,s.scanDepth)) {
+        if (await wait(unchangedEvidence(spindle,c.id,guard,history,full,s.scanDepth,verifyRevision))) {
           result=keepCorrections(current,result,guard,s)
-          if (!guard.stamp || !guard.stamp.version && full) setGuard({...guard,stamp:await correctionStamp(spindle,c.id,s.scanDepth)})
+          if (!guard.stamp || !guard.stamp.version && full) setGuard({...guard,stamp:await wait(correctionStamp(spindle,c.id,s.scanDepth,verifyRevision))})
         } else setGuard(undefined)
       }
       // Card edits and row reattribution can change the evidence during a scan.
       // A selector change alone must not change the saved author.
-      if (!sameHistory(history,await readTurns(spindle,c.id,s.scanDepth,full))) throw new StaleScan()
-      if (key!==authorKey(await scanAuthor(c,turns))) throw new StaleScan()
-      if (cards && JSON.stringify(cards)!==JSON.stringify(await cardContext(c,author))) throw new StaleScan()
+      if (!sameHistory(history,await wait(readTurns(spindle,c.id,s.scanDepth,full,verifyRevision)))) throw new StaleScan()
+      if (key!==authorKey(await wait(scanAuthor(c,turns,verifyRevision)))) throw new StaleScan()
+      if (cards && JSON.stringify(cards)!==JSON.stringify(await wait(cardContext(c,author)))) throw new StaleScan()
       verifyRevision()
       const success = !lastError || harvested
       const next = success ? { ...result, cyoa:current.cyoa } : current
@@ -271,24 +314,20 @@ async function scan(c: Chat) {
       status('saving')
       return { ...next, updatedAt:success ? Date.now() : current.updatedAt, messageCount:success ? (last?.index_in_chat !== undefined ? last.index_in_chat + 1 : turns.length) : current.messageCount,
         scan:{lastAt:success ? Date.now() : current.scan.lastAt,durationMs:Date.now()-startedAt,model,error:lastError,full,messages:turns.length} }
-    })
+    },verifyRevision))
     if (!lastError || harvested) c.scans++
     // Keep a snapshot, not references to mutable host records. Do not cache failed scans.
     if (!lastError) c.lastInput = {turns,authorKey:key,full,settingsRevision:cfg}
-    for (const id of counted) c.turns.delete(id)
   } catch (e) {
-    if (e instanceof StaleScan) {
-      // A new history event or UI state write can supersede this scan. Do not
-      // automatically retry if tracking was turned off or a reset cancelled it.
-      if (scansEnabled(a.settings) && (c.turns.size || c.forced || c.revision === revision)) { c.forced ||= forced; c.full ||= requestedFull }
-    } else {
-      lastError = errorText(e); report(e)
-      for (const id of counted) c.turns.delete(id)
+    if (e instanceof StaleScan) outcome='superseded'
+    else {
+      outcome=(e as Error)?.name==='TimeoutError' ? 'timeout' : 'error'
+      // Never release the per-chat write queue early. An issued write can still commit.
+      lastError=outcome==='timeout' && c.scanStatus.phase==='saving' ? 'The host did not confirm the journal save in time. It can still finish.' : errorText(e)
+      report(e)
     }
   } finally {
-    c.busy = false
-    status('idle')
-    if (c.forced || c.turns.size >= a.settings.scanEvery) queue(c)
+    if (c.job===job) { finish(c,job,outcome,lastError); queue(c) }
   }
 }
 function eventChat(payload: unknown, userId?: string) {
@@ -304,18 +343,20 @@ spindle.on('CHAT_SWITCHED',handler(async (payload:unknown,uid) => {
   if (id === null || validId(id)) await select(account(uid),id)
 }))
 // Ownership/history checks are async. Keep START, final edit, and END in host order.
-function chatEvent(fn:(c:Chat,p:Record<string,unknown>)=>unknown|Promise<unknown>) {
+function chatEvent(fn:(c:Chat,p:Record<string,unknown>,epoch:number)=>unknown|Promise<unknown>) {
   return handler((payload:unknown,uid)=>{
     const c=eventChat(payload,uid), p=obj(payload)
     if (!c || p.isDryRun || p.dryRun || p.preview) return
-    c.events=c.events.then(()=>fn(c,p)).catch(report)
+    const epoch=c.scanEpoch
+    c.events=c.events.then(()=>fn(c,p,epoch)).catch(report)
   })
 }
-const messageSent=chatEvent(async(c,p)=>{
+const messageSent=chatEvent(async(c,p,epoch)=>{
   const m=obj(p.message), role=storyRole(m)
   if (p.authored || !role || !validId(m.id) || (m.chat_id && m.chat_id!==c.id)) return
   if (role==='user') {
     if (!savedUserTurn(c.id,m)) return
+    if (!await changedEvidence(c,String(m.id),m.content,m.name,obj(m.extra).persona_id) && c.gate.armed) return
     c.revision++ // Supersede any slow scan using the previous turn's persona.
     if (!c.gate.armed || p.inserted) { c.gate.reset(); refreshMacros(c) }
     await checkGate(c) // Verify that a replayed or inserted first send is still present.
@@ -323,22 +364,25 @@ const messageSent=chatEvent(async(c,p)=>{
   }
   await checkGate(c)
   if (!scansEnabled(account(c.uid).settings) || !c.gate.after(m)) return
+  if (c.recentIds.has(m.id) || !await changedEvidence(c,m.id,m.content) || epoch!==c.scanEpoch) return
   remember(c,m.id)
   if (c.turns.has(m.id)) queue(c)
 })
 const messageDeleted=chatEvent(async(c,p)=>{
   c.studio.messageChanged('MESSAGE_DELETED',p)
   if ((obj(p.message).id ?? p.messageId)===c.gate.first?.id) c.studio.invalidate()
-  c.gate.reset(); c.revision++; c.forced=false; c.full=false; c.turns.clear()
+  c.gate.reset(); c.revision++; cancelScan(c,'superseded')
   gateChanged(c); await checkGate(c)
 })
-const editEvent = (event:string) => chatEvent(async(c,p) => {
+const editEvent = (event:string) => chatEvent(async(c,p,epoch) => {
   const m=obj(p.message)
   // Ordinary host completion uses updateMessage() on the staged row. ENDED schedules the scan.
   c.studio.messageChanged(event,p)
-  if (event==='MESSAGE_EDITED' && c.studio.staging(m.id)) return
+  if (event==='MESSAGE_EDITED' && (c.studio.staging(m.id) || validId(m.id) && [...c.starts.values()].includes(m.id))) return
   if (m.chat_id && m.chat_id!==c.id) return
-  if (savedUserTurn(c.id,m) || m.id===c.gate.first?.id) {
+  const user=savedUserTurn(c.id,m)
+  if (user && !await changedEvidence(c,m.id,m.content,m.name,obj(m.extra).persona_id)) return
+  if (user || m.id===c.gate.first?.id) {
     c.revision++; c.lastInput=undefined; c.gate.reset(); gateChanged(c)
     if (!savedUserTurn(c.id,m)) c.studio.invalidate()
   }
@@ -346,7 +390,14 @@ const editEvent = (event:string) => chatEvent(async(c,p) => {
   if (!c.gate.armed || !scansEnabled(account(c.uid).settings) || !account(c.uid).settings.scanOnEdit || !validId(m.id)) return
   if (storyRole(m)==='user') {
     if (!(await committedReply(spindle,c.id,c.gate))) return
-  } else if (storyRole(m)!=='assistant' || !c.gate.after(m)) return
+  } else {
+    if (storyRole(m)!=='assistant' || !c.gate.after(m)) return
+    const stamp=await storySignature(m.content)
+    // A late edit can refer to an old version of the same saved row.
+    if (c.evidence.get(m.id)===stamp || !(await committedReply(spindle,c.id,c.gate,m.id,m.content))) return
+    recordEvidence(c,m.id,stamp)
+  }
+  if (epoch!==c.scanEpoch) return
   c.revision++; c.forced = true; queue(c)
 })
 
@@ -363,11 +414,11 @@ const generationStarted = chatEvent(async(c,p) => {
   const id=text(p.generationId)
   if (!id || !account(c.uid).settings.enabled || p.generationType === 'quiet') return
   if (await checkGate(c)) await c.studio.start(p)
-  c.starts.add(id)
-  if (c.starts.size > 64) c.starts.delete(c.starts.values().next().value!)
+  c.starts.set(id,validId(p.targetMessageId) ? p.targetMessageId : undefined)
+  if (c.starts.size > 64) c.starts.delete(c.starts.keys().next().value!)
   consume(c,id)
 })
-const generationEnded = chatEvent(async(c,p) => {
+const generationEnded = chatEvent(async(c,p,epoch) => {
   if (p.generationType==='quiet') return
   const armed=await checkGate(c)
   if (armed) void c.studio.end(p,()=>load(c)).catch(report)
@@ -376,7 +427,9 @@ const generationEnded = chatEvent(async(c,p) => {
   c.starts.delete(generation)
   if (p.error) c.offered.delete(generation)
   else consume(c,generation)
-  if (!armed || !scansEnabled(settings) || p.error || p.cancelled || p.aborted || p.extensionId || !['normal','continue','regenerate','swipe'].includes(text(p.generationType)) || !validId(p.messageId) || !(await committedReply(spindle,c.id,c.gate,p.messageId,p.content))) return
+  if (!armed || !scansEnabled(settings) || p.error || p.cancelled || p.aborted || p.extensionId || !['normal','continue','regenerate','swipe'].includes(text(p.generationType)) || !validId(p.messageId)) return
+  const reply=await findCommittedReply(spindle,c.id,c.gate,p.messageId,p.content)
+  if (!reply || !await changedEvidence(c,reply.id,reply.content) || epoch!==c.scanEpoch) return
   if (p.generationType === 'continue' || p.generationType === 'regenerate' || p.generationType === 'swipe') {
     if (settings.scanOnEdit) { c.revision++; c.forced = true; queue(c) }
   } else if (validId(p.messageId)) {
@@ -449,7 +502,7 @@ spindle.permissions.onChanged(({permission,granted}) => {
     if (!granted && ['generation','interceptor','chat_mutation','chats','image_gen','images'].includes(permission)) {
       for (const a of accounts.values()) for (const c of a.chats.values()) {
         c.studio.invalidate()
-        if (!['images','image_gen'].includes(permission)) c.revision++
+        if (!['images','image_gen'].includes(permission)) { c.revision++; cancelScan(c,'superseded') }
         if (permission==='chat_mutation' || permission==='chats') { c.gate.reset(); refreshMacros(c); c.turns.clear(); c.forced=false; c.full=false }
         if (permission==='generation' || permission==='interceptor' || permission==='chats') { c.offered.clear(); c.starts.clear() }
       }
@@ -499,12 +552,18 @@ async function frontend(payload: unknown, uid: string, session?: string) {
         refreshMacros(c)
         if (outputOnly) continue
         c.studio.invalidate()
-        if (!scansEnabled(next)) { clearTimeout(c.timer); c.timer = undefined; c.turns.clear(); c.forced = false; c.full = false }
+        if (!scansEnabled(next)) cancelScan(c,'superseded')
       }
       publish(a)
     })
     a.settingsWrites = pending.catch(() => {})
     await pending; return
+  }
+  // A stopped scan must not wait for a settings save, a history lookup, or the model.
+  if (message.type==='stop_scan') {
+    const c=a.active ? a.chats.get(a.active) : undefined
+    if (c && message.chatId===c.id && c.job?.id===message.jobId && validId(message.jobId) && c.scanStatus.phase!=='saving') cancelScan(c,'stopped')
+    publish(a,session); return
   }
   // A manual command can immediately follow a settings save from the same drawer.
   await a.settingsWrites
@@ -536,6 +595,9 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   await findActive(a)
   const c = a.active ? getChat(a,a.active) : undefined
   if (message.type === 'get_state') {
+    // A snapshot from the verified cache does not depend on another gallery or history RPC.
+    if (c?.state && c.studio.view && c.gate.armed) { publish(a,session); return }
+    if (c?.state) publish(a,session)
     if (c && spindle.permissions.has('chats')) await loadPanel(c)
     publish(a,session); return
   }
@@ -579,16 +641,25 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   }
   if (!c) throw new Error('Open a chat first.')
   switch (message.type) {
-    case 'rescan':
-      if (message.chatId!==undefined && message.chatId!==c.id) throw new Error('The active chat changed. Reopen the tracker before scanning.')
-      if (!(await checkGate(c))) { publish(a,session); return }
-      if (!(await committedReply(spindle,c.id,c.gate))) throw new Error('Waiting for the first assistant reply.')
+    case 'rescan': {
+      const prior=c.scanStatus, retry=message.retryJobId!==undefined
+      if (message.chatId!==undefined && message.chatId!==c.id || c.job || retry && (!validId(message.retryJobId) || message.chatId!==c.id || prior.jobId!==message.retryJobId || !['stopped','error','timeout','superseded'].includes(prior.outcome ?? ''))) { publish(a,session); return }
+      // Resolve the target before accepting the job. Even a cold ownership/history check has a bound.
+      const preflight=AbortSignal.timeout(15_000)
+      if (!(await waitForScan(preflight,checkGate(c)))) { publish(a,session); return }
+      const reply=await waitForScan(preflight,findCommittedReply(spindle,c.id,c.gate,undefined,undefined,()=>preflight.throwIfAborted()))
+      if (!reply) throw new Error('Waiting for the first assistant reply.')
+      const stamp=await storySignature(reply.content)
+      preflight.throwIfAborted()
       if (!settings.enabled) throw new Error('Enable Li-Tracker before scanning.')
-      if (!scansEnabled(settings) || a.active!==c.id) break
-      c.forced = true; c.full ||= message.full !== false; queue(c,0); break
+      if (!scansEnabled(a.settings) || a.active!==c.id || c.job || prior!==c.scanStatus) { publish(a,session); return }
+      // A late normal ENDED/EDITED event for this existing row is not a new reply.
+      recordEvidence(c,reply.id,stamp); remember(c,reply.id)
+      c.forced=true; c.full=retry ? !!prior.full : message.full!==false; queue(c,0,c.full); break
+    }
     case 'reset_state':
       await c.studio.control({type:'illustration_control',chatId:c.id,action:'pause'}); c.revision++; c.stagedVersion++; c.turns.clear(); c.lastInput = undefined; c.scans = 0; c.forced = false; c.full = false
-      clearTimeout(c.timer); c.timer = undefined
+      cancelScan(c,'superseded'); c.scanStatus=idleScan(c.id,(c.scanStatus.seq ?? 0)+1)
       await mutate(c,(_old,setGuard) => {setGuard(undefined); return emptyState(c.id)}); break
     case 'stage_pick': {
       const title = text(obj(message.pick).title), cost = int(obj(message.pick).cost,0,1,3)
