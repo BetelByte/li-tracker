@@ -21,6 +21,12 @@ In a chat, tap the compass or use **Extras → Open Li-Tracker journal** to open
 
 Drag the compass to move it without opening the drawer. Its position is saved on this device. To move it back, use **Settings → Reset compass position**, or focus the compass and press **Home**. Dismiss the keyboard if the compass is hidden. To show or hide it on this device, use **Settings → Floating journal button**.
 
+### Correct a tracker record
+
+For a wrong persona stat, open **Stats → Edit records**, select **Persona stats**, and check the chat ID. Tap **Edit**, change the fields, then tap **Save**. To replace a wrong stat, use **Delete → Confirm delete**, then **Add record**. **Cancel** leaves the saved record unchanged. Other tracker tabs have the same editor. In **Ledger**, you can correct story flags but not the historical decision timeline.
+
+Corrections change only Li-Tracker’s record for that account and chat. They do not change a Lumiverse card, persona, or message. A rescan of the same selected history preserves the corrected records. New or edited history can update them again. If another update changed a record while its form was open, cancel and reopen the form before you save.
+
 ### Use macros in any Lumiverse preset
 
 Add `{{li_tracker}}` where you want the full tracker block, or turn on **Auto-inject tracker state** without adding the macro. Use one method to avoid duplicate context. For selected fields only, use macros such as `{{li_scene}}`, `{{li_weather}}`, or `{{li_relationships}}` instead of the full block. Add `{{li_cyoa}}` to request choice cards when CYOA is enabled. No preset import is needed.

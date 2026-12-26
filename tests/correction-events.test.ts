@@ -1,0 +1,42 @@
+// @ts-ignore Bun supplies its test runner.
+import {expect, test} from 'bun:test'
+import {correctionRows, type CorrectionCommand} from '../src/corrections'
+import {emptyState, DEFAULT_SETTINGS, type BackendMessage, type FrontendMessage, type TrackerState} from '../src/shared'
+import type { Turn } from '../src/backend/scan'
+
+test('account journal: stale side scan, real write and reload, unchanged history, new evidence and chat switch',async()=>{
+  const uid='owner', chat='journal-a', other='journal-b', p=`${uid}:chats/${chat}.json`
+  const initial: TrackerState = {...emptyState(chat),personaStats:[{id:'rank',label:'Rank',value:'Cadet'},{id:'fleet',label:'Fleet',value:'Third'}],stats:[{id:'health',label:'Health',value:55}]}
+  const source = '<json>{"personaStats":[{"id":"rank","label":"Rank","value":"Cadet"},{"id":"fleet","label":"Fleet","value":"Third"}],"npcs":[{"name":"Pilot"}]}</json>'
+  const turns:Turn[]=[{id:'user-1',role:'user',content:'We arrive.'},{id:'asst-1',role:'assistant',content:source}]
+  const storage=new Map<string,unknown>([[p,initial],[uid+':settings.json',{...DEFAULT_SETTINGS,scanMode:'sidecar'}]])
+  const events=new Map<string,(event:unknown,user:string)=>void>(), replies:BackendMessage[]=[]
+  let active=chat, frontend!:(m:FrontendMessage,uid:string)=>void, providerCalls=0, release:()=>void=()=>{}, pauseActiveCheck=false, checking=false, releaseCheck:()=>void=()=>{}
+  const saved=()=>storage.get(p) as TrackerState
+  const wait=async(f:()=>boolean)=>{const end=Date.now()+3500;while(!f() && Date.now()<end) await new Promise(r=>setTimeout(r,5));expect(f()).toBe(true)}
+  const api={permissions:{has:(permission:string)=>!['personas','characters'].includes(permission),onChanged:()=>{}},host:{capabilities:{}},frontendCapabilities:{declare:()=>{}},log:{info:()=>{},warn:()=>{}},registerMacro:()=>{},registerInterceptor:()=>()=>{},on:(e:string,h:(p:unknown,u:string)=>void)=>{events.set(e,h);return ()=>{}},storage:{getJson:async()=>null},userStorage:{exists:async(path:string,u:string)=>storage.has(u+':'+path),getJson:async(path:string,o:{userId:string})=>structuredClone(storage.get(o.userId+':'+path)),setJson:async(path:string,x:unknown,o:{userId:string})=>{storage.set(o.userId+':'+path,structuredClone(x))}},chats:{get:async(id:string,u:string)=>u===uid && [chat,other].includes(id)?{id}:null,getActive:async(u:string)=>{if(pauseActiveCheck){checking=true;await new Promise<void>(r=>{releaseCheck=r});pauseActiveCheck=false}return {id:u===uid?active:other}}},chat:{getMessages:async()=>structuredClone(turns)},connections:{list:async()=>[{id:'fake',model:'fake'}]},generate:{quiet:async()=>{providerCalls++;await new Promise<void>(r=>{release=r});return {content:'{"personaStats":[{"id":"rank","label":"Rank","value":"Stale"}]}'}}},onFrontendMessage:(cb:typeof frontend)=>{frontend=cb},sendToFrontend:(m:BackendMessage)=>{replies.push(m)}}
+  const boot=async(suffix:string)=>{await import(`../src/backend.ts?correction-test-${suffix}`);replies.length=0;frontend({type:'get_state'},uid);await wait(()=>replies.some(m=>m.type==='state' && m.chatId===chat && !!m.state))}
+  const edit=(command:CorrectionCommand)=>frontend(command,uid)
+  const cmd=(operation:'delete'|'edit',requestId:string):CorrectionCommand=>({type:'correct_record',section:'personaStats',chatId:chat,requestId,operation,id:'rank',before:correctionRows(saved(),'personaStats').find(r=>r.id==='rank')?.before??null,fields:operation==='edit'?{value:'Captain'}:{}})
+  const ack=(id:string)=>replies.find(m=>m.type==='correction_result' && m.requestId===id)
+  const rescan=async()=>{replies.length=0;frontend({type:'rescan'},uid);await wait(()=>replies.some(m=>m.type==='scan_status' && m.status.phase==='idle'))}
+  Object.assign(globalThis,{spindle:api})
+  try {
+    await boot('first');frontend({type:'rescan'},uid);await wait(()=>providerCalls===1)
+    edit(cmd('edit','edit-one')); await wait(()=>!!ack('edit-one'));expect(saved().personaStats[0].value).toBe('Captain')
+    edit({...cmd('edit','edit-two'),id:'fleet',before:correctionRows(saved(),'personaStats')[1].before,fields:{value:'First'}});await wait(()=>!!ack('edit-two'))
+    edit(cmd('delete','delete-one'));await wait(()=>!!ack('delete-one'));expect(saved().personaStats.map(r=>r.id)).toEqual(['fleet'])
+    release();await wait(()=>replies.some(m=>m.type==='scan_status' && m.status.phase==='idle'));expect(saved().personaStats.map(r=>r.value)).toEqual(['First'])
+    frontend({type:'save_settings',settings:{scanMode:'harvest'}},uid);await wait(()=>(storage.get(uid+':settings.json') as {scanMode:string}).scanMode==='harvest')
+    await boot('second');await rescan()
+    expect(saved().personaStats.map(r=>[r.id,r.value])).toEqual([['fleet','First']]);expect(saved().stats).toEqual(initial.stats);expect(saved().npcs[0].name).toBe('Pilot')
+    const drawer=replies.findLast(m=>m.type==='state');expect(drawer?.type==='state' && drawer.state).not.toHaveProperty('_journalCorrections')
+    turns.push({id:'asst-2',role:'assistant',content:source.replace('Cadet','Captain')});await rescan();expect(saved().personaStats.find(r=>r.id==='rank')?.value).toBe('Captain')
+    // Change the host selection while the edit waits for its last scope check.
+    pauseActiveCheck=true;edit(cmd('delete','late'));await wait(()=>checking);active=other;events.get('CHAT_SWITCHED')?.({chatId:other},uid);releaseCheck()
+    await wait(()=>!!ack('late'));expect(ack('late')).toMatchObject({type:'correction_result',chatId:chat,error:expect.any(String)})
+    expect(saved().personaStats.find(r=>r.id==='rank')?.value).toBe('Captain');expect(storage.has(`${uid}:chats/${other}.json`)).toBe(false)
+    frontend(cmd('delete','foreign'),'other-account');await wait(()=>!!ack('foreign'));expect(ack('foreign')).toMatchObject({error:expect.any(String)});expect(storage.has(`other-account:chats/${chat}.json`)).toBe(false)
+    expect(providerCalls).toBe(1)
+  } finally {release();releaseCheck();Reflect.deleteProperty(globalThis,'spindle')}
+})

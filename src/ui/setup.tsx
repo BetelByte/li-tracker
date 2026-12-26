@@ -29,6 +29,10 @@ export function setup(ctx: SpindleFrontendContext) {
   const listeners: Array<() => void> = []
   const send = (msg: FrontendMessage) => {
     if (disposed) return false
+    if (msg.type === 'correct_record') {
+      if (msg.chatId !== model.chatId || msg.chatId !== ctx.getActiveChat().chatId) return false
+      flushSave()
+    }
     try { ctx.sendToBackend(msg); return true } catch { model.error = 'Could not contact the tracker backend.'; queueRender(); return false }
   }
   const messages = mountMessages(ctx, () => ({chatId: model.chatId, settings:model.settings, staged:model.state?.cyoa.staged ?? [],canSend:!!model.hasUser && model.permissions.generation !== false && !!ctx.composer && (ctx.host?.capabilities['composer-v1'] ?? 0) >= 1}), send, dock?.choices)
@@ -102,7 +106,7 @@ export function setup(ctx: SpindleFrontendContext) {
   function changeChat(chat: string | null) {
     if (chat === activeChat) return
     activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.studio=undefined; model.prompt=undefined; model.gallery=readGallery(chat)
-    model.error=undefined; model.scan=undefined; model.imageError=undefined
+    model.error=undefined; model.scan=undefined; model.imageError=undefined; model.correctionResult=undefined
     queueRender()
   }
   function onBackend(payload: unknown) {
@@ -121,6 +125,9 @@ export function setup(ctx: SpindleFrontendContext) {
         if (!draft) { model.saving='Saved'; savedTimer=setTimeout(() => {model.saving='';queueRender()},1800) }
       }
       setSettings({...msg.settings,...sent,...draft})
+    } else if (msg.type === 'correction_result') {
+      if (msg.chatId !== ctx.getActiveChat().chatId || msg.chatId !== model.chatId) return
+      model.correctionResult=msg
     } else if (msg.type === 'options') model.options=msg.options
     else if (msg.type === 'scan_status') { if (msg.status.chatId === model.chatId) model.scan=msg.status }
     else if (msg.type === 'enhanced_prompt' || msg.type === 'image_result') {

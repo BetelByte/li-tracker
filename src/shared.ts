@@ -14,6 +14,7 @@
 /* ------------------------------------------------------------------ */
 
 import type { ImageProfileBinding, IllustrationView, IllustrationControl } from './illustrations'
+import type { CorrectionCommand } from './corrections'
 
 export const STATE_VERSION = 1 as const
 
@@ -397,14 +398,16 @@ export type FrontendMessage =
   | { type: 'save_settings'; settings: Partial<Settings> }
   | { type: 'rescan'; full?: boolean }
   | { type: 'reset_state' }
-  | { type: 'update_state'; patch: Partial<TrackerState> }
+  | CorrectionCommand
   | { type: 'stage_pick'; pick: StagedPick; add: boolean }
   | { type: 'record_major'; choice: string; messageId?: string }
   | { type: 'list_options' }
   | IllustrationControl
   | { type: 'generate_image'|'enhance_prompt'; chatId:string; requestId:string; prompt:string; profileId?:string; revision?:string; imageId?:string }
 
+export type CorrectionResult = { type: 'correction_result'; chatId: string; requestId: string; error: string | null }
 export type BackendMessage =
+  | CorrectionResult
   | {
       type: 'state'
       chatId: string | null

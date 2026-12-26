@@ -1,6 +1,8 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { Overview } from './overview'
+import { CorrectionEditor } from './correction-editor'
+import type { CorrectionResult } from '../shared'
 import { JournalTabs, journalTabs, type Tab } from './journal-tabs'
 import { emptyState, type FrontendMessage, type OptionsPayload, type ScanStatus, type Settings, type TrackerState } from '../shared'
 import { Images, scenePrompt, type GalleryImage } from './images'
@@ -11,7 +13,7 @@ import { SceneView, Bonds, Secrets, Stats, Npcs, Plots, Motives, Ledger, Cyoa } 
 
 export interface Model {
   chatId: string | null; state: TrackerState | null; settings: Settings; permissions: Record<string,boolean>; hasUser?: boolean
-  studio?: IllustrationView; options?: OptionsPayload; scan?: ScanStatus; error?: string; saving: string; gallery: GalleryImage[]; prompt?: string; pending?: string; imageError?: string
+  correctionResult?: CorrectionResult; studio?: IllustrationView; options?: OptionsPayload; scan?: ScanStatus; error?: string; saving: string; gallery: GalleryImage[]; prompt?: string; pending?: string; imageError?: string
 }
 // Call after host activation. If the root is not mounted yet, Overview is its initial view.
 export function showJournalOverview(root: HTMLElement) {
@@ -69,6 +71,6 @@ export function Drawer({ launcher, ctx, model:m, save, send, action, setPrompt, 
       {waiting ? <div class="lit-col" aria-label="Loading tracker" aria-busy="true"><div class="lit-skel" style={{minHeight:220}} /><div class="lit-skel" /></div> : !ready ? <Banner>Waiting for your session… Open a chat to connect.</Banner> : null}
       {err && <Banner tone="danger">{err}</Banner>}
       {ready && !!missing.length && <Banner tone="warn"><b>Some features need permission.</b><div class="lit-perm-list">{missing.map(name => <code class="lit-perm" key={name}>{name}</code>)}</div><button type="button" class="lit-btn sm" onClick={() => ctx.events.emit('open-settings',{view:'extensions'})}>Open Extensions panel</button></Banner>}
-      {ready && (tab === 'Settings' || m.chatId ? <div class="lit-col" key={m.chatId ?? 'no-chat'}>{views[tab]()}</div> : <Empty title="No chat open" hint="Open a chat to see its story journal." />)}
+      {ready && (tab === 'Settings' || m.chatId ? <div class="lit-col" key={m.chatId ?? 'no-chat'}>{m.permissions.chats && m.state?.chatId === m.chatId && m.state && <CorrectionEditor tab={tab} state={m.state} settings={m.settings} send={send} result={m.correctionResult} />}{views[tab]()}</div> : <Empty title="No chat open" hint="Open a chat to see its story journal." />)}
     </div></main></div>
 }
