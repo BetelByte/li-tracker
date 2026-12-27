@@ -1,20 +1,20 @@
 // @ts-ignore Bun supplies its test runner.
 import { expect, test } from 'bun:test'
 import { SLUUSHI_LIMITS as L } from '../src/companion'
-import { answerText, publicTurns } from '../src/backend/sluushi-evidence'
+import { answerText, projectRow } from '../src/backend/sluushi-evidence'
 
 const row = (index_in_chat:number, content:string, is_user=false) => ({
   id:`msg-${index_in_chat}`, chat_id:'home', index_in_chat, is_user, role:is_user?'user':'assistant',
   name:is_user?'Laïla':'The guide', hidden:false, extra:{}, content,
 })
-const evidence = (content:string) => publicTurns('home',[row(4,content)]).map(t=>t.text)
+const evidence = (content:string) => {const t=projectRow('home',row(4,content))?.turn;return t?[t.text]:[]}
 
 test('project the selected saved text and name; never read swipe, card or metadata payloads',()=>{
   const m = {...row(2,'*She opens the gate.*'), swipe_id:1,
-    get swipes():never { throw Error('alternate swipe access') },
+    swipes:Object.defineProperty([null,'*She opens the gate.*'],0,{get(){throw Error('alternate swipe access')}}),
     get metadata():never { throw Error('extension data access') },
     extra:{get reasoning():never { throw Error('private field access') }, attachments:[{original_filename:'hidden'}]}}
-  expect(publicTurns('home',[m,row(7,'“I saw the key,” I say.',true)])).toEqual([
+  expect([m,row(7,'“I saw the key,” I say.',true)].map(r=>projectRow('home',r)?.turn)).toEqual([
     {turn:3,role:'assistant',speaker:'The guide',text:'*She opens the gate.*'},
     {turn:8,role:'user',speaker:'Laïla',text:'“I saw the key,” I say.'},
   ])
@@ -27,11 +27,11 @@ test('reject hidden, foreign, ambiguous, non-story and unsaved rows without a fa
     {extra:null},{extra:['hidden']},{extra:{is_system:true}},{extra:{greeting:true}},
     {extra:{role:'tool'}},{extra:{spindle_role:'system'}},{extra:{_loom_inject:true}},
     {content:'(attached)',extra:{attachments:[{}]}}]) {
-    expect(publicTurns('home',[null,{},false,{...row(1,'omit'),...patch}])).toEqual([])
+    expect(projectRow('home',{...row(1,'omit'),...patch})?.turn).toBeFalsy()
   }
   const a = row(1,'earlier version')
-  expect(publicTurns('home',[a,{...a,hidden:true}])).toEqual([])
-  expect(publicTurns('home',[{...a,name:'{{secret}}'}])[0].speaker).toBe('assistant')
+  expect(projectRow('home',{...a,swipes:['not public',a.content],swipe_id:0})?.turn).toBeFalsy()
+  expect(projectRow('home',{...a,name:'{{secret}}'})?.turn?.speaker).toBe('assistant')
 })
 
 test('omit nested hidden blocks, rendered cards, comments and preset voice directions',()=>{
@@ -77,16 +77,13 @@ test('keep knowledge lists in answers, but never treat saved tracker fields as e
   expect(answerText('Internal thoughts:\nnot for display\nKnows: Kim saw it.')).toBe('')
 })
 
-test('validate the whole input before clipping; cap the recent window and its serialized size',()=>{
-  expect(evidence('x'.repeat(L.perTurn+1)+'</think>')).toEqual([])
+test('validate whole turns; never clip away a late user fact or silently erase an oversized turn',()=>{
+  expect(evidence('x'.repeat(1201)+'</think>')).toEqual([])
   expect(answerText('x'.repeat(L.reply+1)+'</think>')).toBe('')
   expect(answerText('<think>private</think>'+'x'.repeat(L.reply+9))).toHaveLength(L.reply)
-  const rows = Array.from({length:L.tail+4},(_,i)=>row(i,'x'.repeat(L.perTurn+1)))
-  const turns = publicTurns('home',rows)
-  expect(turns.length).toBeGreaterThan(0)
-  expect(turns[0].turn).toBeGreaterThan(4)
-  expect(turns.at(-1)?.turn).toBe(rows.length)
-  expect(turns.every(t=>t.text.length===L.perTurn)).toBe(true)
-  expect(JSON.stringify(turns).length).toBeLessThanOrEqual(L.evidenceChars)
-  expect(publicTurns('home',rows.map(r=>({...r,content:'Hello'})))).toHaveLength(L.tail)
+  const long='x'.repeat(1410)+' I left the lantern.'
+  expect(projectRow('home',row(0,long,true))?.turn?.text).toBe(long)
+  expect(projectRow('home',row(0,'x'.repeat(L.evidenceChars+1),true))?.oversized).toBe(true)
+  expect(evidence('{{user}} greeted {{char}}.')).toEqual(['the RP user greeted the RP character.'])
+  expect(evidence('{{user}} greeted {{private_macro}}.')).toEqual([])
 })

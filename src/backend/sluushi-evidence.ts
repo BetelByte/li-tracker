@@ -1,10 +1,10 @@
 import { SLUUSHI_LIMITS as limits } from '../companion'
 import { storyRole } from './turn-gate'
 
-type PublicTurn = {turn:number; role:'assistant'|'user'; speaker:string; text:string}
+export type PublicTurn = {turn:number; role:'assistant'|'user'; speaker:string; text:string}
 const record = (v:unknown):v is Record<string,unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const index = (v:unknown):v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v < Number.MAX_SAFE_INTEGER
-const maxInput = limits.evidenceChars * limits.tail
+const maxInput = limits.evidenceChars
 
 // Host interceptors can register arbitrary XML names. Even familiar HTML can
 // be a styled thought box or a card. Never unwrap a tag to obtain evidence.
@@ -88,7 +88,8 @@ function prose(raw:string, answer:boolean):string {
   }
   if (stack.length) return ''
   pieces.push(raw.slice(start))
-  const text = pieces.join('').replace(/\r\n?/g,'\n').trim()
+  // These two literal placeholders name public roles. Never run the macro engine.
+  const text = pieces.join('').replace(/\r\n?/g,'\n').trim().replace(/\{\{(user|char)\}\}/gi,(_,role:string)=>role.toLowerCase()==='user'?'the RP user':'the RP character')
   // A saved tracker field is not evidence. The same label in an answer can
   // organize an ordinary explanation (e.g. “Knows: ... [turn 1].”).
   if (ambiguous.test(text) || thoughtHeading.test(text) || privateField.test(text) || injected.test(text) ||
@@ -101,28 +102,23 @@ function clip(text:string, cap:number) {
 }
 export function answerText(raw:string):string { return clip(prose(raw,true),limits.reply) }
 
-/** WorkerHost.getMessages returns the selected saved swipe in `content`.
- * `extra` is required for visibility/role checks only. Never use an alternate
- * swipe, a draft, a reasoning field, a render result, or a metadata fallback. */
-export function publicTurns(chatId:string, rows:unknown[]):PublicTurn[] {
-  if (typeof chatId !== 'string' || !chatId.trim() || !Array.isArray(rows)) return []
-  const tail = rows.slice(-limits.tail).filter(record).filter(r => r.chat_id === chatId)
-  const out:PublicTurn[] = []
-  let size = 2 // JSON array delimiters
-  for (const r of tail.reverse()) {
-    const n = r.index_in_chat
-    if (!index(n) || typeof r.id !== 'string' || !r.id.trim() || typeof r.is_user !== 'boolean' ||
-        !record(r.extra) || typeof r.content !== 'string' || r.content.length > maxInput ||
-        tail.filter(other => other.id === r.id || other.index_in_chat === n).length !== 1) continue
-    const role = storyRole(r)
-    if (!role || r.content.trim() === '(attached)') continue
-    const name = typeof r.name === 'string' ? r.name.trim() : ''
-    const speaker = /^[\p{L}\p{M}\p{N} .'’_-]{1,80}$/u.test(name) ? name : role
-    const text = clip(prose(r.content,false),limits.perTurn)
-    if (!text) continue
-    const turn = {turn:n+1,role,speaker,text}, cost = JSON.stringify(turn).length + (out.length ? 1 : 0)
-    if (size+cost > limits.evidenceChars) break
-    size += cost; out.push(turn)
+/** A v1.3.0 saved card renders `content`. A light read can also carry a
+ * selected swipe. If copies disagree, neither copy is safe to export. Never
+ * read non-selected slots, metadata, persona IDs, or rendered HTML. */
+export function projectRow(chat:string, r:unknown) {
+  if (!record(r) || r.chat_id!==chat || !index(r.index_in_chat) || typeof r.id!=='string' || !r.id.trim() ||
+      typeof r.is_user!=='boolean' || !record(r.extra) || typeof r.content!=='string') return
+  const role=storyRole(r)
+  if (!role || r.content.trim()==='(attached)') return
+  if (r.swipes!==undefined) {
+    if (!Array.isArray(r.swipes)) return
+    if (r.swipes.length && (!index(r.swipe_id) || r.swipe_id>=r.swipes.length || r.swipes[r.swipe_id]!==r.content)) return
   }
-  return out.sort((a,b) => a.turn-b.turn)
+  const name=typeof r.name==='string'?r.name.trim():''
+  const speaker=/^[\p{L}\p{M}\p{N} .'’_-]{1,80}$/u.test(name)?name:role
+  const oversized=r.content.length>maxInput
+  // Fail closed on oversized input rather than parsing a prefix and missing
+  // a trailing private delimiter. Keep a marker so Full refuses the request.
+  const text=oversized?'':prose(r.content,false)
+  return {firstUser:role==='user' && !!name,turn:text || oversized?{turn:r.index_in_chat+1,role,speaker,text}:null,oversized}
 }
