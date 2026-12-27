@@ -2,7 +2,7 @@
   "name": "li-tracker",
   "version": "0.3.1",
   "private": true,
-  "description": "Story trackers, CYOA cards and image tools for Lumiverse (Spindle extension).",
+  "description": "Story trackers and CYOA cards for Lumiverse (Spindle extension).",
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",

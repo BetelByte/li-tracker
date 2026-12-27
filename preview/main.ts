@@ -4,7 +4,6 @@ import { setup } from '../src/frontend'
 import { scanFixture } from './scan-fixture'
 import { applyCorrection } from '../src/corrections'
 import { writerBrief } from '../src/backend/brief'
-import type { IllustrationView } from '../src/illustrations'
 import { DEFAULT_SETTINGS, emptyState, type BackendMessage, type FrontendMessage } from '../src/shared'
 const $ = <T extends HTMLElement = HTMLElement>(q:string) => document.querySelector<T>(q)!
 const query = new URLSearchParams(location.search)
@@ -46,14 +45,13 @@ $('#close').onclick=()=>show(false)
 document.onkeydown=e=>{if(e.key==='Escape' && !journal.hidden) show(false)}
 draft.onfocus = draft.onblur = () => queueMicrotask(()=>keyboardListeners.forEach(fn=>fn()))
 const push = (v:BackendMessage) => backendListeners.forEach(fn=>fn(v))
-const permissions={chats:true,chat_mutation:true,ui_panels:!query.has('no-panels'),generation:true,image_gen:true,images:true}
-const studio: IllustrationView = {enabled:false,every:4,used:0,last:'Off. No automatic requests.',profile:null,reference:null,gallery:[]}
+const permissions={chats:true,chat_mutation:true,ui_panels:!query.has('no-panels'),generation:true}
 const chatListeners = new Set<()=>void>()
 const hostEvents = new Map<string,Set<(p?:unknown)=>void>>()
 const event = (name:string,p?:unknown)=>hostEvents.get(name)?.forEach(fn=>fn(p))
 const scan = query.has('scan') ? scanFixture(push,id=>{ chatId=id; state=emptyState(id); chatListeners.forEach(fn=>fn()) }) : undefined
 if (scan) Object.assign(window,{scanFixture:scan,scanHostEvent:event})
-const snapshot=()=>push({type:'state',state,settings,scanStatus:scan?.status,writerBrief:writerBrief(state,settings),studio,chatId,hasUser:true,permissions})
+const snapshot=()=>push({type:'state',state,settings,scanStatus:scan?.status,writerBrief:writerBrief(state,settings),chatId,hasUser:true,permissions})
 const ctx = {
   ui:{
     mount:()=>$('#dock').appendChild(document.createElement('div')),
@@ -82,8 +80,7 @@ const ctx = {
       catch (e) { error=e instanceof Error ? e.message : 'Correction failed.' }
       push({type:'correction_result',chatId:m.chatId,requestId:m.requestId,error})
     }
-    else if(m.type==='list_options') push({type:'options',options:{connections:[],imageConnections:[],imageGenAvailable:false}})
-    else if(m.type==='illustration_control' && m.chatId===chatId && m.action==='interval' && m.every && m.every>=1 && m.every<=50){studio.every=m.every;snapshot()}
+    else if(m.type==='list_options') push({type:'options',options:{connections:[]}})
   },
 } as unknown as SpindleFrontendContext
 const stop=setup(ctx); window.addEventListener('pagehide',stop,{once:true})

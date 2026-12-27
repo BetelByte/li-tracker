@@ -65,7 +65,7 @@ async function fixture(rows:Row[],options:Partial<Settings>={}) {
   Object.assign(globalThis,{spindle:api})
   await import(`../src/backend.ts?scene-pulse-events-${++instance}`)
   events.get('CHAT_SWITCHED')!({chatId:chat},owner)
-  await wait('selected chat',()=>!!state?.studio)
+  await wait('selected chat',()=>state?.state?.chatId===chat)
   const event=(message:Row,extra:Record<string,unknown>={})=>events.get('MESSAGE_SENT')!({chatId:chat,message:wire(message),...extra},owner)
   const send=(role:Role,content:string,extra:Record<string,unknown>={})=>{const r=row(rows.length,role,content,chat,extra);rows.push(r);event(r);return r}
   const edit=(r:Row,content:string)=>{
