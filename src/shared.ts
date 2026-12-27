@@ -14,7 +14,6 @@
 /* ------------------------------------------------------------------ */
 
 import type { CorrectionCommand, CorrectionRule } from './corrections'
-import type { ImageProfileBinding, IllustrationView, IllustrationControl } from './illustrations'
 
 export const STATE_VERSION = 1 as const
 
@@ -221,18 +220,6 @@ export interface TrackerToggles {
   ledger: boolean
 }
 
-export interface ImageGenSettings {
-  /** null = the user's default image connection */
-  connectionId: string | null
-  model: string
-  size: string
-  quality: string
-  style: string
-  count: number
-  /** Let the side LLM expand the prompt from the tracker state */
-  enhancePrompt: boolean
-}
-
 export const SCAN_TIMEOUT_SECONDS = { min:15, max:900, default:90 } as const
 
 export interface Settings {
@@ -286,8 +273,6 @@ export interface Settings {
 
   /** Floating weather widget */
   weatherWidget: boolean
-
-  imageGen: ImageGenSettings
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -322,15 +307,6 @@ export const DEFAULT_SETTINGS: Settings = {
   autoInject: true,
   injectDepth: 0,
   weatherWidget: false,
-  imageGen: {
-    connectionId: null,
-    model: '',
-    size: '1024x1024',
-    quality: 'standard',
-    style: 'vivid',
-    count: 1,
-    enhancePrompt: true,
-  },
 }
 
 /* ------------------------------------------------------------------ */
@@ -376,26 +352,8 @@ export interface ConnectionOption {
   isDefault?: boolean
 }
 
-export interface ImageConnectionOption {
-  id: string
-  label: string
-  provider?: string
-  models: string[]
-  binding?: ImageProfileBinding
-  bindingError?:string
-  referenceSupport: string|null
-}
-
-export interface ModelOption {
-  id: string
-  label: string
-}
-
 export interface OptionsPayload {
   connections: ConnectionOption[]
-  imageConnections: ImageConnectionOption[]
-  /** Whether the image_gen permission is granted */
-  imageGenAvailable: boolean
 }
 
 export interface ScanStatus {
@@ -448,8 +406,6 @@ export type FrontendMessage =
   | { type: 'stage_pick'; pick: StagedPick; add: boolean }
   | { type: 'record_major'; choice: string; messageId?: string }
   | { type: 'list_options' }
-  | IllustrationControl
-  | { type: 'generate_image'|'enhance_prompt'; chatId:string; requestId:string; prompt:string; profileId?:string; revision?:string; imageId?:string }
 
 export type CorrectionResult = { type: 'correction_result'; chatId: string; requestId: string; error: string | null }
 export type BackendMessage =
@@ -463,16 +419,12 @@ export type BackendMessage =
       settings: Settings
       writerBrief: string
       permissions: Record<string, boolean>
-      studio?: IllustrationView
-      studioError?: string
       hasUser: boolean
       waitingForFirstMessage?: boolean
       scanStatus?: ScanStatus | null
     }
   | { type: 'options'; options: OptionsPayload }
   | { type: 'scan_status'; status: ScanStatus }
-  | { type: 'enhanced_prompt'; prompt: string; requestId: string }
-  | { type: 'image_result'; imageId: string | null; imageUrl: string | null; error: string | null; requestId: string }
   | { type: 'error'; message: string }
 
 /* ------------------------------------------------------------------ */

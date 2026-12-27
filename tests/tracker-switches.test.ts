@@ -7,7 +7,6 @@ import {macroValues} from '../src/backend/format'
 import {harvest} from '../src/backend/harvest'
 import {queryState} from '../src/backend/scan'
 import {drawerState} from '../src/backend/sections'
-import {scenePrompt} from '../src/illustrations'
 
 const off = Object.fromEntries(Object.keys(DEFAULT_SETTINGS.trackers).map(k=>[k,false])) as unknown as TrackerToggles
 const only = (p: Partial<TrackerToggles>) => settingsPatch(DEFAULT_SETTINGS,{trackers:{...off,...p},cyoa:{enabled:true}})
@@ -43,7 +42,6 @@ for (const [p,expected] of [[{weather:true,stats:true},['scene','stats']], [{sce
       expect(json.cyoa).not.toHaveProperty('lastMajor');expect(json.cyoa.staged).toEqual(old.cyoa.staged)
       expect(Object.keys(json.scene)).toEqual(schema.properties.scene.required)
       expect(v.li_state_json).not.toContain('-old');expect(v.li_tracker).not.toContain('-old');expect(JSON.stringify(drawerState(state,settings))).not.toContain('-old')
-      expect(scenePrompt(state,settings)).toBe(settings.trackers.weather?'Weather: weather-new':'Setting: place-new')
       expect(macroValues(loadState('chat',state),DEFAULT_SETTINGS).li_outfits).toContain('coat-old')
     }
   })
@@ -64,5 +62,5 @@ test('all trackers off: no host work, no canon block or raw state; CYOA remains 
   const settings=only({}), result=await queryState({} as SpindleAPI,settings,'user',old,turns,{},false,()=>{throw new Error('unexpected scan')})
   expect(result).toEqual({state:old,model:''})
   expect(macroValues(old,settings)).toMatchObject({li_tracker:'',li_state_json:'',li_scene:'',li_weather:''})
-  expect(macroValues(old,settings).li_cyoa).toContain('CYOA choices');expect(scenePrompt(old,settings)).toBe('')
+  expect(macroValues(old,settings).li_cyoa).toContain('CYOA choices')
 })

@@ -461,19 +461,7 @@
 .lit-step { display: flex; gap: 10px; align-items: flex-start; font-size: var(--lit-t13); color: var(--lit-muted); line-height: 1.45; }
 .lit-step .lit-step-n { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; background: var(--lit-accent-tint); color: var(--lit-accent-ink); font-weight: 800; font-size: 11px; flex: none; margin-top: 1px; }
 
-/* ---------- Images ---------- */
-.lit-img-preview { position: relative; border-radius: var(--lit-radius-md); overflow: hidden; border: 1px solid var(--lit-border); background: var(--lit-surface-2); min-height: 160px; display: grid; place-items: center; }
-.lit-img-preview img { width: 100%; height: auto; max-height: 360px; object-fit: contain; }
-.lit-img-preview .lit-img-pending { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; background: color-mix(in srgb, var(--lit-surface-2) 80%, transparent); color: var(--lit-muted); font-size: var(--lit-t13); }
-.lit-img-preview .lit-img-pending .lit-spinner { width: 34px; height: 34px; border: 3px solid var(--lit-accent-tint-2); border-top-color: var(--lit-accent); border-radius: 50%; animation: lit-spin 0.9s linear infinite; }
-.lit-img-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--lit-s3); }
-.lit-img-controls .lit-field.wide { grid-column: 1 / -1; }
-.lit-gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.lit-gallery button { position: relative; aspect-ratio: 1; border-radius: var(--lit-radius-xs); overflow: hidden; border: 1px solid var(--lit-border); background: var(--lit-surface-2); transition: transform var(--lit-ease-fast), border-color var(--lit-ease); }
-.lit-gallery button:hover { border-color: var(--lit-border-hover); transform: translateY(-1px); }
-.lit-gallery img { width: 100%; height: 100%; object-fit: cover; }
-.lit-gallery .lit-gallery-x { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; background: rgba(0, 0, 0, 0.55); color: #fff; opacity: 0; transition: opacity var(--lit-ease); }
-.lit-gallery button:hover .lit-gallery-x { opacity: 1; }
+
 
 /* ---------- Settings ---------- */
 .lit-set-section { display: flex; flex-direction: column; gap: 4px; }
@@ -506,8 +494,7 @@
 
 /* ---------- In-chat widgets ---------- */
 .lit-msg-slot { min-width: 0; max-width: 100%; }
-.lit-msg-slot:empty, .lit-card-slot:empty, .lit-image-slot:empty, .lit-msg-slot:not(:has(> :not(:empty))) { display: none; }
-.lit-inline-image { display: block; width: auto; height: auto; max-width: 100%; max-height: 22rem; margin-block: .5rem; border-radius: .5rem; object-fit: contain; }
+.lit-msg-slot:empty, .lit-card-slot:empty, .lit-msg-slot:not(:has(> :not(:empty))) { display: none; }
 .lit-msg { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; font-family: var(--lit-font); font-size: var(--lit-t13); line-height: 1.4; color: var(--lit-text); text-align: left; width: 100%; max-width: 100%; }
 .lit-msg-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .lit-msg-chips > .lit-msg-chip { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -580,12 +567,10 @@
 /* ---------- Narrow screens ---------- */
 @media (max-width: 420px) {
   .lit-body { padding: var(--lit-s3) var(--lit-s2) var(--lit-s8); }
-  .lit-bond-grid, .lit-img-controls { grid-template-columns: 1fr; }
-  .lit-gallery { grid-template-columns: repeat(3, 1fr); }
+  .lit-bond-grid { grid-template-columns: 1fr; }
   .lit-title { font-size: var(--lit-t18); }
 }
 @media (min-width: 700px) {
-  .lit-gallery { grid-template-columns: repeat(4, 1fr); }
   .lit-toggle-grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
 }
 
@@ -673,7 +658,7 @@
   .lit-header, .lit-body { padding-inline:8px; }
 }
 @container (max-width:310px) {
-  .lit-toggle-grid, .lit-bond-grid, .lit-img-controls { grid-template-columns:minmax(0,1fr); }
+  .lit-toggle-grid, .lit-bond-grid { grid-template-columns:minmax(0,1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
   .lit-scope .lit-wx * { animation:none !important; }

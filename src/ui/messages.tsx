@@ -33,7 +33,7 @@ function auxiliary(m:RawMessage) {
 function revision(s:string) {let n=2166136261;for(let i=0;i<s.length;i++) n=Math.imul(n^s.charCodeAt(i),16777619);return `${s.length}:${n>>>0}`}
 function assistantMessage(m:RawMessage) {return !m.is_user && (!m.role || m.role==='assistant') && !m.extra?.is_system && m.extra?.role!=='system' && m.extra?.spindle_role!=='system'}
 type Model={chatId:string|null;settings:Settings;staged:StagedPick[];canSend:boolean}
-export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:FrontendMessage)=>boolean,dock?:HTMLElement, attachImage?:(root:HTMLElement,id:string)=>()=>void) {
+export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:FrontendMessage)=>boolean,dock?:HTMLElement) {
   const entries = new Map<string,Entry>(), reads = new Map<string,symbol>(), tried=new Set<string>()
   const canIntercept=typeof ctx.messages?.registerTagInterceptor==='function'
   // The 1.3 frontend implements getRecent (local store projection), not the
@@ -210,15 +210,11 @@ export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:F
       const key=ctx.dom.getMessageId(root)
       if(!active || !key) return ()=>{}
       root.classList.add('lit-msg-slot')
-      // One host registration per owner/mount. Preact owns the cards child;
-      // the image adapter owns its sibling and shares the host slot lifetime.
       const cards = root.ownerDocument.createElement('div')
       cards.className='lit-card-slot';root.appendChild(cards)
       placements.set(cards,key)
-      const imageSlot = attachImage && root.ownerDocument.createElement('div')
-      if (imageSlot) {imageSlot.className='lit-image-slot';root.appendChild(imageSlot)}
-      const detach=imageSlot && attachImage?.(imageSlot,key);refresh()
-      return ()=>{detach?.();imageSlot?.remove();placements.delete(cards);render(null,cards);cards.remove()}
+      refresh()
+      return ()=>{placements.delete(cards);render(null,cards);cards.remove()}
     }
   })
   if(unregister) off.push(unregister)

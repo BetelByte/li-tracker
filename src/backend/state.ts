@@ -14,7 +14,7 @@ const times = ['morning','afternoon','evening','night','unknown'] as const
 const tensions = ['low','medium','high'] as const
 
 export function settingsPatch(old: Settings, patch: unknown): Settings {
-  const p = obj(patch), c = obj(p.cyoa), i = obj(p.imageGen), t = obj(p.trackers)
+  const p = obj(patch), c = obj(p.cyoa), t = obj(p.trackers)
   const connection = (v: unknown, fallback: string | null) => v === null ? null : typeof v === 'string' ? text(v) || null : fallback
   const trackers = { ...old.trackers }
   for (const key of Object.keys(trackers) as (keyof typeof trackers)[]) trackers[key] = bool(t[key], trackers[key])
@@ -29,7 +29,6 @@ export function settingsPatch(old: Settings, patch: unknown): Settings {
     scenePulseMode: one(p.scenePulseMode, old.scenePulseMode, ['off','observe','nudge']),
     autoInject: bool(p.autoInject, old.autoInject), injectDepth: int(p.injectDepth, old.injectDepth, 0, 1000), weatherWidget: bool(p.weatherWidget, old.weatherWidget),
     cyoa: { enabled: bool(c.enabled, old.cyoa.enabled), major: bool(c.major, old.cyoa.major), style: one(c.style, old.cyoa.style, ['single','multi']), count: int(c.count, old.cyoa.count, 2, 4), flavor: one(c.flavor, old.cyoa.flavor, ['generic','rpg','dating','vn']) },
-    imageGen: { connectionId: connection(i.connectionId, old.imageGen.connectionId), model: text(i.model, old.imageGen.model), size: text(i.size, old.imageGen.size), quality: text(i.quality, old.imageGen.quality), style: text(i.style, old.imageGen.style), count: int(i.count, old.imageGen.count, 1, 10), enhancePrompt: bool(i.enhancePrompt, old.imageGen.enhancePrompt) },
   }
 }
 

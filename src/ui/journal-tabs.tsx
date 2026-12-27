@@ -3,10 +3,10 @@ import type { RefObject } from 'preact'
 import type { Settings } from '../shared'
 import type { DetailTab } from './overview'
 
-export type Tab = DetailTab|'Overview'|'Images'|'Gallery'|'CYOA'|'Settings'
+export type Tab = DetailTab|'Overview'|'CYOA'|'Settings'
 export function journalTabs({enabled,trackers:t}:Settings):Tab[] {
   const sections:Record<DetailTab,boolean> = {Scene:t.scene || t.weather || t.outfits, Bonds:t.relationships, Secrets:t.secrets, Stats:t.stats || t.personaStats, NPCs:t.npcs, Plots:t.plots, Motives:t.motives, Ledger:t.ledger}
-  return ['Overview', ...Object.keys(sections).filter(k=>enabled && sections[k as DetailTab]) as DetailTab[], 'CYOA','Images','Gallery','Settings']
+  return ['Overview', ...Object.keys(sections).filter(k=>enabled && sections[k as DetailTab]) as DetailTab[], 'CYOA','Settings']
 }
 
 // Move only this strip. scrollIntoView can also move the host chat or drawer.

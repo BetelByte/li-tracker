@@ -49,7 +49,7 @@ export async function savedPersonaContext(api:SpindleAPI, uid:string, turn:Pick<
   return card?.id===id ? {name,title:text(card.title).slice(0,600),description:text(card.description).slice(0,600)} : {name}
 }
 
-export async function connectionFor(api: SpindleAPI, settings: Settings, userId: string): Promise<ConnectionProfileDTO> {
+async function connectionFor(api: SpindleAPI, settings: Settings, userId: string): Promise<ConnectionProfileDTO> {
   if (!api.permissions.has('generation')) throw new Error('Grant the generation permission for the side LLM.')
   const all = await api.connections.list(userId)
   const connection = settings.connectionId ? all.find(c => c.id === settings.connectionId) : all.find(c => c.is_default) ?? all[0]
@@ -83,7 +83,6 @@ function trackerSchema(t: Settings['trackers']): Schema {
   return object(out)
 }
 
-type ScanGeneration = { onToken?: (text: string) => void }
 
 // Lumiverse 1.3.0 sends answer deltas and reasoning in separate chunks. Only
 // the terminal done.content is authoritative; never assemble a result from deltas.
@@ -98,15 +97,14 @@ async function readGeneration(stream: AsyncIterable<StreamChunkDTO>, signal: Abo
   throw new Error('Missing terminal generation chunk.')
 }
 
-export async function generateText(api: SpindleAPI, settings: Settings, userId: string, conn: ConnectionProfileDTO, messages: LlmMessageDTO[], maxTokens = 500, jobSignal?: AbortSignal, scan?: ScanGeneration) {
+async function generateScanText(api: SpindleAPI, settings: Settings, userId: string, conn: ConnectionProfileDTO, messages: LlmMessageDTO[], jobSignal?: AbortSignal, onToken?: (text:string)=>void) {
   jobSignal?.throwIfAborted()
   const deadline = new AbortController()
   const signal = jobSignal ? AbortSignal.any([jobSignal, deadline.signal]) : deadline.signal
-  // Image prompt enhancement also uses this helper but keeps its own fixed limit.
-  const seconds = scan ? settings.scanTimeoutSeconds : 90
+  const seconds = settings.scanTimeoutSeconds
   const timer = setTimeout(() => deadline.abort(new DOMException(`The side LLM call exceeded ${seconds} seconds.`, 'TimeoutError')), seconds * 1000)
   const base = { messages, userId, connection_id: conn.id, reasoning: { source:'off' }, signal,
-    parameters: { max_tokens: maxTokens } } satisfies Omit<GenerationRequestDTO, 'type'>
+    parameters: { max_tokens: 4000 } } satisfies Omit<GenerationRequestDTO, 'type'>
   let response: unknown
   // Spindle sends the upstream cancel request, but can still wait for a host reply.
   let stop!: () => void
@@ -119,7 +117,6 @@ export async function generateText(api: SpindleAPI, settings: Settings, userId: 
     const quiet = { ...base, type:'quiet' as const }
     // Select exactly one RPC before dispatch. A missing stream method is a
     // buffered route; a failed stream is an error, never a reason to retry.
-    const onToken = scan?.onToken
     let pending: Promise<unknown>
     if (settings.model) {
       pending = onToken && typeof api.generate.rawStream === 'function'
@@ -129,11 +126,10 @@ export async function generateText(api: SpindleAPI, settings: Settings, userId: 
         ? readGeneration(api.generate.quietStream(quiet), signal, onToken) : api.generate.quiet(quiet)
     }
     response = await Promise.race([pending, stopped])
-  } catch (error) {
+  } catch {
     // The caller reports and saves scan errors. Do not pass on the provider's
     // message, stack, or cause. finally preserves the local cancellation reason.
-    if (scan) throw new Error('The side LLM request failed.')
-    throw error
+    throw new Error('The side LLM request failed.')
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', stop)
@@ -141,9 +137,9 @@ export async function generateText(api: SpindleAPI, settings: Settings, userId: 
   }
   const r = obj(response)
   const finish = typeof r.finish_reason === 'string' ? r.finish_reason.toLowerCase() : ''
-  if (finish === 'length' || (scan && ['max_output_tokens','max_tokens'].includes(finish))) throw new Error('The side LLM response reached its output limit.')
+  if (['length','max_output_tokens','max_tokens'].includes(finish)) throw new Error('The side LLM response reached its output limit.')
   // A successful RPC can carry a provider failure together with partial content.
-  if (scan && (r.error || ['error','failed','incomplete','cancelled','content_filter','safety','refusal'].includes(finish))) throw new Error('The side LLM request failed.')
+  if (r.error || ['error','failed','incomplete','cancelled','content_filter','safety','refusal'].includes(finish)) throw new Error('The side LLM request failed.')
   if (typeof r.content !== 'string' || !r.content.trim()) throw new Error('The side LLM returned no text.')
   return r.content.trim()
 }
@@ -254,8 +250,7 @@ export async function queryState(api: SpindleAPI, settings: Settings, userId: st
     if (candidate.over) throw new Error('The tracker token budget is too small for the story context.')
     report('querying')
     const { onToken } = options
-    const scan: ScanGeneration = onToken ? { onToken: text => observe(onToken,text) } : {}
-    const answer = await checked(check, () => generateText(api,settings,userId,conn,[system,{role:'user',content:candidate.payload}],4000,options.signal,scan))
+    const answer = await checked(check, () => generateScanText(api,settings,userId,conn,[system,{role:'user',content:candidate.payload}],options.signal,onToken ? text=>observe(onToken,text) : undefined))
     const parsed = extractJson(answer)
     if (!parsed || !keys.some(k => Object.hasOwn(parsed,k) && (Array.isArray(parsed[k]) || Object.keys(obj(parsed[k])).length))) throw new Error('The side LLM did not return usable tracker JSON.')
     state = mergeState(state,parsed,settings)
