@@ -2,6 +2,7 @@ import { render } from 'preact'
 import type { SpindleFrontendContext, SpindleFloatWidgetHandle } from 'lumiverse-spindle-types'
 import css from '../styles.css' with { type: 'text' }
 import dockCss from './chat-dock.css' with { type: 'text' }
+import { mountSluushi } from './sluushi'
 import { mountChatDock } from './chat-dock'
 import { DEFAULT_SETTINGS, type BackendMessage, type FrontendMessage, type Settings } from '../shared'
 import { Drawer, showJournalOverview, type Model } from './drawer'
@@ -22,6 +23,7 @@ export function setup(ctx: SpindleFrontendContext) {
   tab.root.classList.add('lit-tab-root')
   const removeStyle = ctx.dom.addStyle(css+'\n'+dockCss)
   const dock = mountChatDock(ctx)
+  const sluushi=mountSluushi(ctx,dock?.sluushi)
   const scans = new ScanFeed()
   let ackTimer: ReturnType<typeof setTimeout> | undefined
   let checkingScan = false
@@ -279,6 +281,6 @@ export function setup(ctx: SpindleFrontendContext) {
   return () => {
     document.removeEventListener('visibilitychange',onVisibility); window.removeEventListener('pagehide',hidePreview)
     preview.close(); disposed=true; clearScanCommand(); clearTimeout(saveTimer); clearTimeout(savedTimer); clearInterval(clock)
-    listeners.forEach(fn => fn()); inlineImages.destroy(); messages.destroy(); launcher.destroy(); dock?.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
+    listeners.forEach(fn => fn()); inlineImages.destroy(); messages.destroy(); launcher.destroy(); sluushi.destroy(); dock?.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
   }
 }

@@ -1,0 +1,34 @@
+/* The host owns the chat dock. Only the square button receives pointer events. */
+.lit-sluushi-slot { position:absolute; bottom:8px; inset-inline:max(0px,env(safe-area-inset-left)) max(0px,env(safe-area-inset-right)); height:0; pointer-events:none; }
+.lit-sluushi-launcher { position:absolute; inset-inline-start:54px; bottom:0; display:grid; place-items:center; box-sizing:border-box; width:46px; height:46px; padding:2px; border:1px solid #eca7cc; border-radius:9px; background:#292537; box-shadow:0 2px 8px #0005; cursor:pointer; pointer-events:auto; touch-action:manipulation; }
+.lit-sluushi-launcher img { display:block; width:100%; height:100%; object-fit:contain; border-radius:6px; }
+.lit-sluushi-launcher:focus-visible { outline:3px solid var(--lumiverse-text,#fff); outline-offset:2px; }
+/* Keep the full choices tray usable even when it occupies the entire dock width. */
+.lit-choices-slot:has(.lit-choices-widget[data-open]) + .lit-sluushi-slot { visibility:hidden; }
+.lit-compass-slot[data-near-choices] ~ .lit-sluushi-slot .lit-sluushi-launcher { inset-inline-start:auto; inset-inline-end:54px; }
+.lit-sluushi-root { height:100%; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.lit-sluushi { box-sizing:border-box; display:grid; align-content:start; gap:12px; width:100%; max-width:48rem; margin-inline:auto; padding:12px 12px max(20px,env(safe-area-inset-bottom)); overflow-wrap:anywhere; }
+.lit-sluushi > *, .lit-sluushi-card > * { min-width:0; }
+.lit-sluushi-header { display:flex; align-items:center; gap:12px; }
+.lit-sluushi-header img { flex:none; border-radius:8px; background:var(--lit-surface); }
+.lit-sluushi h1 { font-size:1.3rem; }
+.lit-sluushi h2 { font-size:1rem; }
+.lit-sluushi-card { display:grid; gap:8px; padding:12px; border:1px solid var(--lit-border); border-radius:12px; background:var(--lit-surface); }
+.lit-sluushi dl { display:grid; gap:6px; margin:0; }
+.lit-sluushi dl > div { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:10px; }
+.lit-sluushi dt { font-weight:700; }
+.lit-sluushi dd { margin:0; }
+.lit-sluushi .lit-sluushi-status:empty { margin-block:-6px; }
+.lit-sluushi-log { max-height:40vh; max-height:40dvh; overflow:auto; padding-inline:2px; }
+.lit-sluushi-line { padding-block:8px; }
+.lit-sluushi-line + .lit-sluushi-line { border-top:1px solid var(--lit-border); }
+.lit-sluushi-line p { white-space:pre-wrap; }
+.lit-sluushi small, .lit-sluushi-header p { color:var(--lit-muted); }
+.lit-sluushi-question { display:grid; gap:4px; font-weight:700; }
+.lit-sluushi-question textarea { width:100%; min-width:0; resize:vertical; padding:8px; border-radius:6px; border:1px solid var(--lit-border-hover); color:var(--lit-text); background:var(--lit-surface-2); font-size:16px; font-weight:400; }
+.lit-sluushi .lit-sluushi-question textarea:focus-visible, .lit-sluushi input:focus-visible { outline:2px solid var(--lit-accent); }
+.lit-sluushi-check { display:flex; align-items:center; gap:10px; min-height:44px; cursor:pointer; }
+.lit-sluushi-check input { flex:none; width:18px; height:18px; accent-color:var(--lit-accent); }
+.lit-sluushi-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.lit-sluushi-presets .lit-btn { border-radius:999px; color:var(--lit-accent-ink); background:var(--lit-accent-tint); }
+.lit-sluushi .lit-btn { min-height:44px; max-width:100%; white-space:normal; }
