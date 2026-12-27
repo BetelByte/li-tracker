@@ -4,7 +4,7 @@ Tap the square slush-fox icon above the chat input, or choose **Open Sluushi** f
 
 Drag the square to move it without opening the panel. Its position is saved on this browser, separately from the journal compass. To restore its starting position, focus the square and press **Home**, or choose **Reset Sluushi button position** in Companion settings. The lavender fox in the tab bar opens the same panel.
 
-Ask an ordinary question without story context. To discuss the current scene, include story context and ask a question such as **Catch me up** or **Who knows what?** Sluushi is asked to cite `[turn N]`, distinguish witnessed events from guesses, and say when the available turns do not establish an answer. Turn numbers are the saved chat positions, starting at 1. An answer is generated text, not a new story fact.
+Ask an ordinary question without story context. For a story question, tap **Context** above the message box (or open **Settings**). Under **History scope**, select **Recent messages** and enter a count, or select **Full current chat**. Tap **Apply context** and check **Current**, the RP user and assistant counts, and the fit estimate. To stop sharing RP messages, apply **No story context**. Tap **Back** to return to your draft. **Catch me up** and **Who knows what?** prepare questions; only **Send** asks the model. Sluushi is asked to cite `[turn N]`, distinguish witnessed events from guesses, and say when the available turns do not establish an answer. Turn numbers are the saved chat positions, starting at 1. An answer is generated text, not a new story fact.
 
 **What leaves the host:** Each manual question makes at most 1 text generation request. The panel shows the tracker connection and model. Sluushi uses the configured text connection (otherwise the host default, or first available) and model override (otherwise that connection’s model). If that route changes, reopen the panel before sending. The request includes Sluushi’s short persona and evidence instructions, your question, and:
 
@@ -20,6 +20,8 @@ Each saved model answer includes a receipt with the route, public message counts
 **Local commentary:** Off by default, separately for each chat. When enabled, opening the companion can add a labeled, prewritten note after at least 6 additional public turns and 10 minutes. Nothing pops up in chat, and this makes no model request. Turn commentary off to pause it.
 
 **History:** The latest 40 lines are stored under `sluushi/<chat-id>.json` in the extension’s per-user storage, never in the RP transcript. Clearing history after confirmation leaves other chats, accounts, RP messages, and tracker records unchanged. No API key is read or stored by Sluushi.
+
+**Did Scene Pulse send a direction?** Check the journal’s **Overview → Scene Pulse**, not the companion chat. **Suggestion** is advice. **Queued note** is the text planned for an eligible writer prompt. **Last added to prompt** shows the text the interceptor added and the saved user row it matched. This is a record of prompt placement, not proof that a model received or followed it. See [Scene Pulse](scene-pulse.md) for mode and delivery conditions.
 
 ### Host reader notes (v1.3.0, `97860421`)
 

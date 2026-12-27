@@ -156,7 +156,7 @@ export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefi
         <section><h2>Story context</h2>
           <p>Choose which public roleplay messages Sluushi can read from this chat. Both your messages and assistant replies count.</p>
           <form onSubmit={e=>{e.preventDefault(); if(canApply) send({action:'context',scope:scopeInput,recentCount:scopeInput==='recent'?countValue:count})}}>
-            <label>Messages to include<select class="lit-select" value={scopeInput} disabled={!view || waiting} onChange={e=>{scopeInput=e.currentTarget.value as SluushiScope;paint()}}>
+            <label>History scope<select class="lit-select" value={scopeInput} disabled={!view || waiting} onChange={e=>{scopeInput=e.currentTarget.value as SluushiScope;paint()}}>
               {(['none','recent','full'] as const).map(key=><option value={key} key={key} disabled={key!=='none' && !canStory}>{scopes[key]}</option>)}
             </select></label>
             {scopeInput==='recent' && <label>Number of recent messages (1–{L.recentMax})<input class="lit-input" type="number" min="1" max={L.recentMax} step="1" required value={countInput} disabled={waiting} onInput={e=>{countInput=e.currentTarget.value;paint()}}/></label>}

@@ -23,7 +23,9 @@ Drag the compass to move it without opening the drawer. Its position is saved on
 
 ### Talk to Sluushi
 
-Tap the square slush-fox button above the chat input, or select **Extras → Open Sluushi**. This opens a separate conversation for your account and current chat. Opening the panel does not call a model. **Ask Sluushi** sends a text request; **Include story context** adds recent public turns. The answer does not become an RP message or change the journal. See the [Sluushi guide](docs/sluushi.md) for context limits, model selection, and history controls.
+Tap the square slush-fox button above the chat input, or select **Extras → Open Sluushi**. Tap **Context** above the message box. Under **History scope**, choose **No story context** (default), **Recent messages** (1–100), or **Full current chat**. Tap **Apply context**. Check the confirmed scope, user and assistant message counts, and fit estimate before you go back and tap **Send**. These settings apply only to your account and this chat.
+
+Opening Sluushi or changing scope does not call a model. Full uses all eligible public messages after tracking can start, including the first saved RP user turn. If the selection is too large, nothing is sent. A companion answer does not become an RP message or change the journal. See the [Sluushi guide](docs/sluushi.md) for privacy filters, limits, and model selection.
 
 ### Correct a tracker record
 
@@ -68,7 +70,7 @@ Overview shows **Learning**, **Steady**, or **Repeating**, the reason, the propo
 - **Chat pace** is saved per chat. **Auto** only intervenes on detected repetition. **Hold the moment** asks for one immediate detail without a time jump. **Advance one beat** asks for one visible consequence of an action already taken. **Neutral** sends no automatic direction. All use the same delivery checks and cooldown.
 - **Pause 3 sends** pauses automatic nudges in this chat now and for the next 3 saved user sends. Edits and swipes do not use them up. The same cooldown follows an automatic or requested nudge.
 - **Direct next reply** requests one direction without sending a message. It can override the automatic cooldown. A recent explicit limit, a staged choice, or an unverified chat takes priority. Cancel with **Pause 3 sends**, **Observe**, or **Off**.
-- **Queued note** previews the exact planned text. **Last added to prompt** records the note and the matching saved user row. This does not mean the writer used the suggestion. A stopped request does not repeat it. Request another for a future normal reply if you want one. A preview or regeneration does not spend a nudge.
+- In **Overview → Scene Pulse**, compare **Suggestion** (a possible direction) with **Queued note** (the exact text planned for an eligible prompt). Neither means the text was added. **Last added to prompt** records the text actually added and the matching saved user row. It does not prove the model received or followed the note. A stopped request does not repeat it. Request another for a future normal reply if you want one. A preview or regeneration does not spend a nudge.
 
 Pulse keeps a small window of text-free features in memory. It writes no transcript, assessment, or pause counter to storage. Restarting clears the pause and pending requests. See [Scene Pulse: evidence and delivery limits](docs/scene-pulse.md).
 
