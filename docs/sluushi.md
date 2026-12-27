@@ -16,3 +16,9 @@ Each saved model answer includes a receipt with the route, turn numbers, and num
 **Local commentary:** Off by default, separately for each chat. When enabled, opening the companion can add a labeled, prewritten note after at least 6 additional public turns and 10 minutes. Nothing pops up in chat, and this makes no model request. Turn commentary off to pause it.
 
 **History:** The latest 40 lines are stored under `sluushi/<chat-id>.json` in the extension’s per-user storage, never in the RP transcript. Clearing history after confirmation leaves other chats, accounts, RP messages, and tracker records unchanged. No API key is read or stored by Sluushi.
+
+### Artwork in a Spindle install
+
+Spindle serves the original 144×144 portrait from `src/assets/public/sluushi.png`. This is the only file in the manifest’s `frontend_assets_dir`. Keep that directory in the installed repository; copying just `dist/` is not a full install. The chat button, panel, replies and Extras use `ctx.assets.url('sluushi.png')`. The URL does not depend on the frontend bundle location.
+
+The drawer uses a different image: an inline lavender SVG traced from `src/assets/sluushi-tab.png`. To update its paths, run `python3 scripts/generate-sluushi-tab.py` with FFmpeg installed. Commit the generated TypeScript so the installer does not need FFmpeg.
