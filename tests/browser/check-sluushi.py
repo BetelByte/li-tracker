@@ -23,18 +23,20 @@ with tempfile.TemporaryDirectory() as work:
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file:; style-src 'unsafe-inline'; img-src data:">
       <style>body{margin:0}</style><body><script src="test.js"></script>''')
     page = tmp / 'test.html'
-    page.write_text('''<!doctype html><meta charset="utf-8"><output></output>
+    template = '''<!doctype html><meta charset="utf-8"><output></output>
       <script>onmessage=e=>{if(e.source===document.querySelector('iframe').contentWindow)document.querySelector('output').textContent=e.data}</script>
-      <iframe src="mobile.html" style="width:320px;height:800px;border:0"></iframe>''')
+      <iframe src="mobile.html" style="width:WIDTHpx;height:800px;border:0"></iframe>'''
     flags = ['--headless', '--disable-gpu', '--disable-dev-shm-usage',
              '--disable-background-networking', '--no-first-run', '--no-proxy-server',
              '--host-resolver-rules=MAP * ~NOTFOUND', '--user-data-dir=' + str(tmp / 'profile')]
     if os.getuid() == 0 or 'com.termux' in os.environ.get('PREFIX', ''):
         flags.append('--no-sandbox')  # Required for local Chromium on these hosts.
-    run = subprocess.run([browser, *flags, '--dump-dom', '--virtual-time-budget=5000', page.as_uri()],
+    for width in (320, 390, 1280):
+        page.write_text(template.replace('WIDTH', str(width)))
+        run = subprocess.run([browser, *flags, '--dump-dom', '--virtual-time-budget=5000', page.as_uri()],
                          capture_output=True, text=True, timeout=60)
-    match = re.search(r'<output>(.*?)</output>', run.stdout, re.S)
-    if run.returncode or not match or match[1] != 'PASS':
-        reason = unescape(match[1]) if match and match[1] else 'No browser result'
-        raise SystemExit(f'{reason}\n{run.stderr[-1500:]}')
-    print('PASS: Sluushi companion at 320px')
+        match = re.search(r'<output>(.*?)</output>', run.stdout, re.S)
+        if run.returncode or not match or match[1] != 'PASS':
+            reason = unescape(match[1]) if match and match[1] else 'No browser result'
+            raise SystemExit(f'{width}px: {reason}\n{run.stderr[-1500:]}')
+        print(f'PASS: Sluushi companion at {width}px')
