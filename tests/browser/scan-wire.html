@@ -1,14 +1,16 @@
-<!doctype html><meta charset="utf-8"><output>Starting</output><div id="drawer"></div>
+<!doctype html><meta charset="utf-8"><style>section[hidden]{display:none!important}</style><div id="dock" style="position:absolute;bottom:60px;left:0;right:0"></div>
 <script>
 // Only the host surface is synthetic. Both bundles register their own message
 // handlers. Pass messages by value. Do not generate any scan status in the host.
-const result = document.querySelector('output'), chat = 'alpha', owner = 'owner', session = 'panel';
-const report = error => { result.textContent = 'ERROR: ' + error };
+const chat = 'alpha', owner = 'owner', session = 'panel';
+const report = error => parent.postMessage('ERROR: ' + error, '*');
 window.addEventListener('error', e => report(e.message));
 window.addEventListener('unhandledrejection', e => report(e.reason));
 const commands = [], replies = [], calls = [], writes = [], records = new Map();
 const noop = () => {}, subscribe = () => noop;
-let backend, frontend, dropAfterQuery=false, staleQuery;
+const subscribers = new Set(), frontend = msg => subscribers.forEach(fn => fn(msg));
+const imageAccess = [], companionCalls = [];
+let backend, dropAfterQuery=false, staleQuery;
 const rows = ['user', 'assistant', 'user', 'assistant'].map((role, i) => ({id:'row-'+i, chat_id:chat, index_in_chat:i, role,
   is_user:role==='user', name:role==='user' ? 'Player' : 'Guide', content:'Synthetic line '+i, swipe_id:0, extra:{}}));
 window.spindle = {
@@ -27,13 +29,30 @@ window.spindle = {
   chat:{getMessages:async()=>structuredClone(rows)}, connections:{list:async()=>[{id:'fake',name:'Test',model:'dummy'}]},
   // Two fixture turns fit per batch. Hold the same provider at each observable boundary.
   tokens:{countMessages:async ([{content}])=>({total_tokens:JSON.parse(content).selectedHistory.length>2 ? 10000 : 50})},
-  generate:{quiet:({signal,messages})=>new Promise(resolve=>calls.push({signal,history:JSON.parse(messages[1].content).selectedHistory,
+  get imageGen() { imageAccess.push('imageGen'); throw Error('Unexpected image generation') },
+  get images() { imageAccess.push('images'); throw Error('Unexpected image asset access') },
+  generate:{raw:async({messages})=>{companionCalls.push(JSON.parse(messages[1].content)); return {content:'Separate companion answer.'}},
+    quiet:({signal,messages})=>new Promise(resolve=>calls.push({signal,history:JSON.parse(messages[1].content).selectedHistory,
     release:location=>resolve({content:JSON.stringify({scene:{location}})})}))},
 };
+const tabs = new Map(), drawerListeners = new Set();
+let drawer = {open:false,tabId:null};
+function show(id) {
+  drawer={open:!!id,tabId:id};
+  tabs.forEach((tab,key)=>tab.root.hidden=key!==id);
+  drawerListeners.forEach(fn=>fn(drawer));
+  tabs.get(id)?.listeners.forEach(fn=>fn());
+}
 const frontendContext = {
-  ui:{registerDrawerTab:()=>({root:document.querySelector('#drawer'),onActivate:subscribe,destroy:noop})},
-  events:{on:subscribe}, dom:{addStyle:()=>noop}, messages:{}, getActiveChat:()=>({chatId:chat}),
-  onBackendMessage:fn=>{frontend=fn; return noop},sendToBackend:m=>{
+  frontendSessionId:session,
+  ui:{mount:()=>document.querySelector('#dock'), registerDrawerTab:({id})=>{
+    const root=document.body.appendChild(document.createElement('section')), listeners=new Set();
+    root.hidden=true; tabs.set(id,{root,listeners});
+    return {root,tabId:id,activate:()=>show(id),onActivate:fn=>{listeners.add(fn);return ()=>listeners.delete(fn)},destroy:()=>root.remove()};
+  },events:{getDrawerState:()=>drawer,onDrawerChange:fn=>{drawerListeners.add(fn);return ()=>drawerListeners.delete(fn)}}},
+  events:{on:subscribe}, dom:{addStyle:css=>{const el=document.head.appendChild(document.createElement('style'));el.textContent=css;return ()=>el.remove()}},
+  messages:{}, getActiveChat:()=>({chatId:chat}),
+  onBackendMessage:fn=>{subscribers.add(fn); return ()=>subscribers.delete(fn)},sendToBackend:m=>{
     const msg=structuredClone(m); commands.push(msg);
     if (msg.type==='get_state' && msg.chatId===chat) dropAfterQuery=false;
     queueMicrotask(()=>backend(msg,owner,session));
@@ -60,12 +79,30 @@ async function check() {
   const status = () => replies.findLast(m=>m.type==='scan_status')?.status;
   const visible = () => document.querySelector('.lit-scan-copy [role=status]')?.textContent;
   await wait(()=>replies.some(m=>m.type==='state' && m.waitingForFirstMessage===false),'armed snapshot');
+  assert(innerWidth===320, 'Expected a 320px viewport');
+  const journalButton=()=>document.querySelector('[aria-label="Open Li-Tracker journal"]');
+  journalButton().click();
   await click('Settings'); await click('Rescan recent messages');
   await wait(()=>calls.length===1 && visible()==='Waiting for model','query in journal');
   const first=status(); assert(first.phase==='querying' && first.jobId && first.full===false, 'Expected a recent scan');
   await click('Stop scan');
   await wait(()=>status()?.outcome==='stopped' && visible()==='Scan stopped','stopped confirmation');
   assert(status().jobId===first.jobId && !status().running && calls[0].signal.aborted,'Wrong stopped job');
+  // The stopped provider has not returned. Open the independent panel and use
+  // its text route before retrying. The old scan must not block the companion.
+  show(null);
+  const fox=document.querySelector('[aria-label="Open Sluushi"]'), rect=fox.getBoundingClientRect();
+  assert(rect.width>=44 && rect.width===rect.height && rect.left>=0 && rect.right<=innerWidth &&
+    fox.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)), `Sluushi launcher does not fit or is covered: ${JSON.stringify(rect)}; hit ${document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)?.className}`);
+  fox.click();
+  const field=await wait(()=>document.querySelector('.lit-sluushi textarea:not(:disabled)'), 'companion input');
+  assert(drawer.tabId==='sluushi' && !companionCalls.length, 'Opening the companion sent a request or selected the journal');
+  field.value='Hello Sluushi'; field.dispatchEvent(new Event('input',{bubbles:true}));
+  await click('Ask Sluushi');
+  await wait(()=>document.querySelector('.lit-sluushi [role=log]')?.textContent.includes('Separate companion answer.'),'companion response');
+  assert(companionCalls.length===1 && companionCalls[0].question==='Hello Sluushi', 'Wrong companion request');
+  assert(!companionCalls[0].publicTurns.length && writes.includes('sluushi/'+chat+'.json') && !writes.includes('chats/'+chat+'.json'), 'Companion and scan data were mixed');
+  show(null); journalButton().click(); await click('Settings');
   await click('Retry scan');
   await wait(()=>calls.length===2 && visible()==='Waiting for model','retry query');
   const retry=status(); assert(retry.jobId && retry.jobId!==first.jobId && retry.full===false,'Wrong retry scope or job');
@@ -98,7 +135,8 @@ async function check() {
   calls[3].release('Full location');
   await wait(()=>status()?.outcome==='completed' && records.get(path).scene.location==='Full location','full commit');
   assert(calls.length===4 && writes.filter(p=>p===path).length===2,'Full scan request or save count');
-  dispose(); result.textContent='PASS: lost completion recovered without retry; recent scan 1 batch, full scan 2 batches; Stop and Retry keep their scope, no late or intermediate save';
+  assert(!imageAccess.length && companionCalls.length===1 && !JSON.stringify(records.get(path)).includes('Separate companion answer.'), 'Unexpected image dispatch, companion call, or journal write');
+  dispose(); parent.postMessage('PASS: Stop, Sluushi chat at 320px, and Retry; no image dispatch; lost completion recovered; no late or intermediate save', '*');
 }
 check().catch(report);
 </script>

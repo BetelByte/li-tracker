@@ -1,6 +1,7 @@
 import type { InterceptorContextDTO, LlmMessageDTO, MacroDefinitionDTO, MacroInvocationContextDTO, SpindleAPI } from 'lumiverse-spindle-types'
 import { DEFAULT_SETTINGS, MACROS, emptyState, type BackendMessage, type FrontendMessage, type ScanStatus, type Settings, type TrackerState } from './shared'
 import { macroValues, TRACKER_SENTINEL } from './backend/format'
+import { SluushiService } from './backend/sluushi'
 import { BRIEF_SENTINEL } from './backend/brief'
 import { PulseWindow, type PulseRow } from './backend/pulse-window'
 import { PULSE_WINDOW_ROWS } from './backend/pulse'
@@ -66,6 +67,7 @@ function account(uid: string) {
   }
   return accounts.get(uid)!
 }
+const sluushi=new SluushiService(spindle,async uid=>{const a=account(uid);await a.ready;await a.settingsWrites;return a.settings})
 function getChat(a: Account, id: string): Chat {
   let c = a.chats.get(id)
   if (!c) {
@@ -401,15 +403,17 @@ function handler<T>(fn: (payload:T,uid?:string) => unknown | Promise<unknown>) {
 }
 spindle.on('FRONTEND_SESSION_CLOSED',(payload,uid)=>{
   const session=obj(payload).frontendSessionId
+  if (uid && typeof session==='string' && session) sluushi.invalidate(uid,session)
   if (uid && typeof session==='string' && session) for (const c of accounts.get(uid)?.chats.values() ?? []) c.job?.preview.disconnect(session)
 })
 spindle.on('USER_LOGGED_OUT',(_payload,uid)=>{
+  if (uid) sluushi.invalidate(uid)
   if (uid) for (const c of accounts.get(uid)?.chats.values() ?? []) { c.pulse=undefined; c.job?.preview.disconnect() }
 })
 spindle.on('CHAT_SWITCHED',handler(async (payload:unknown,uid) => {
   if (!uid) return
   const id = obj(payload).chatId
-  if (id === null || validId(id)) await select(account(uid),id)
+  if (id === null || validId(id)) {sluushi.invalidate(uid,undefined,id ?? undefined);await select(account(uid),id)}
 }))
 // Ownership/history checks are async. Keep START, final edit, and END in host order.
 function chatEvent(fn:(c:Chat,p:Record<string,unknown>,epoch:number)=>unknown|Promise<unknown>) {
@@ -599,6 +603,7 @@ function syncHooks() {
 }
 syncHooks()
 spindle.permissions.onChanged(({permission,granted}) => {
+  if (!granted && ['generation','chat_mutation','chats','ui_panels'].includes(permission)) sluushi.invalidate()
   void startup.then(async () => {
     syncHooks()
     if (!granted && ['generation','interceptor','chat_mutation','chats'].includes(permission)) {
@@ -640,6 +645,7 @@ async function frontend(payload: unknown, uid: string, session?: string) {
       await saveAccountSettings(spindle,uid,next)
       // Reply format and future time limits do not change a running job's inputs.
       const keepJobs = Object.keys(obj(message.settings)).every(k => k === 'promptOutput' || k === 'scanTimeoutSeconds' || k === 'scenePulseMode')
+      if (a.settings.model!==next.model || a.settings.connectionId!==next.connectionId || a.settings.enabled!==next.enabled) sluushi.invalidate(uid)
       a.settings = next
       if (!keepJobs) a.revision++
       for (const c of a.chats.values()) {
@@ -767,6 +773,7 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   }
 }
 spindle.onFrontendMessage((payload,uid,session) => {
+  if(obj(payload).type==='sluushi'){if(uid) void sluushi.handle(payload,uid,session).catch(()=>{});return}
   void startup.then(() => frontend(payload,uid,session)).catch(e => {
     report(e)
     if (uid) send(uid,{type:'error',message:errorText(e)},session)

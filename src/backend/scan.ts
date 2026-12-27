@@ -49,7 +49,7 @@ export async function savedPersonaContext(api:SpindleAPI, uid:string, turn:Pick<
   return card?.id===id ? {name,title:text(card.title).slice(0,600),description:text(card.description).slice(0,600)} : {name}
 }
 
-async function connectionFor(api: SpindleAPI, settings: Settings, userId: string): Promise<ConnectionProfileDTO> {
+export async function connectionFor(api: SpindleAPI, settings: Settings, userId: string): Promise<ConnectionProfileDTO> {
   if (!api.permissions.has('generation')) throw new Error('Grant the generation permission for the side LLM.')
   const all = await api.connections.list(userId)
   const connection = settings.connectionId ? all.find(c => c.id === settings.connectionId) : all.find(c => c.is_default) ?? all[0]

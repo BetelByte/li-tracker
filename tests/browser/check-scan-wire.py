@@ -22,10 +22,17 @@ with tempfile.TemporaryDirectory() as work:
     for tag, name in [('/* BACKEND */', 'backend'), ('/* FRONTEND */', 'frontend')]:
         fixture = fixture.replace(tag, (root / f'dist/{name}.js').read_text().replace('</script', '<\\/script'))
     page = tmp / 'test.html'
-    page.write_text(fixture)
-    run = subprocess.run([browser, '--headless', '--disable-gpu', '--disable-dev-shm-usage',
-                          '--disable-background-networking', '--no-first-run', '--user-data-dir=' + str(tmp / 'profile'),
-                          '--dump-dom', '--virtual-time-budget=32000', page.as_uri()], capture_output=True, text=True, timeout=60)
+    (tmp / 'mobile.html').write_text(fixture)
+    page.write_text('''<!doctype html><output></output><script>
+      onmessage=e=>{if(e.source===document.querySelector('iframe').contentWindow)document.querySelector('output').textContent=e.data}</script>
+      <iframe src="mobile.html" style="width:320px;height:800px;border:0"></iframe>''')
+    flags = ['--headless', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run',
+             '--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
+             '--user-data-dir=' + str(tmp / 'profile')]
+    if os.getuid() == 0 or 'com.termux' in os.environ.get('PREFIX', ''):
+        flags.append('--no-sandbox')
+    run = subprocess.run([browser, *flags, '--dump-dom', '--virtual-time-budget=32000', page.as_uri()],
+                         capture_output=True, text=True, timeout=60)
     result = re.search(r'<output>(.*?)</output>', run.stdout, re.S)
     status = html.unescape(result[1]) if result else 'No result'
     if run.returncode or not status.startswith('PASS:'):

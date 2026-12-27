@@ -21,6 +21,10 @@ In a chat, tap the compass or use **Extras → Open Li-Tracker journal** to open
 
 Drag the compass to move it without opening the drawer. Its position is saved on this device. To move it back, use **Settings → Reset compass position**, or focus the compass and press **Home**. Dismiss the keyboard if the compass is hidden. To show or hide it on this device, use **Settings → Floating journal button**.
 
+### Talk to Sluushi
+
+Tap the square slush-fox button above the chat input, or select **Extras → Open Sluushi**. This opens a separate conversation for your account and current chat. Opening the panel does not call a model. **Ask Sluushi** sends a text request; **Include story context** adds recent public turns. The answer does not become an RP message or change the journal. See the [Sluushi guide](docs/sluushi.md) for context limits, model selection, and history controls.
+
 ### Correct a tracker record
 
 For a wrong persona stat, open **Stats → Edit records**, select **Persona stats**, and check the chat ID. Tap **Edit**, change the fields, then tap **Save**. To replace a wrong stat, use **Delete → Confirm delete**, then **Add record**. **Cancel** leaves the saved record unchanged. Other tracker tabs have the same editor. In **Ledger**, you can correct story flags but not the historical decision timeline.

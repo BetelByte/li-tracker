@@ -2,6 +2,8 @@ import { render } from 'preact'
 import type { SpindleFrontendContext, SpindleFloatWidgetHandle } from 'lumiverse-spindle-types'
 import css from '../styles.css' with { type: 'text' }
 import dockCss from './chat-dock.css' with { type: 'text' }
+import type { SluushiResponse } from '../companion'
+import { mountSluushi } from './sluushi'
 import { mountChatDock } from './chat-dock'
 import { DEFAULT_SETTINGS, type BackendMessage, type FrontendMessage, type Settings } from '../shared'
 import { Drawer, showJournalOverview, type Model } from './drawer'
@@ -18,6 +20,7 @@ export function setup(ctx: SpindleFrontendContext) {
   tab.root.classList.add('lit-tab-root')
   const removeStyle = ctx.dom.addStyle(css+'\n'+dockCss)
   const dock = mountChatDock(ctx)
+  const sluushi=mountSluushi(ctx,dock?.sluushi)
   const scans = new ScanFeed()
   let ackTimer: ReturnType<typeof setTimeout> | undefined
   let checkingScan = false
@@ -180,9 +183,8 @@ export function setup(ctx: SpindleFrontendContext) {
     queueRender()
   }
   function onBackend(payload: unknown) {
-    const msg = payload as BackendMessage
-    if (!msg || typeof msg.type !== 'string') return
-    if (disposed) return
+    const msg = payload as BackendMessage | SluushiResponse
+    if (disposed || !msg || typeof msg.type !== 'string' || msg.type === 'sluushi_view') return
     if (msg.type === 'scene_pulse') {
       if (!pulseAvailable() || msg.chatId !== model.chatId) return
       model.scenePulse=msg; queueDrawer(); return
@@ -255,6 +257,6 @@ export function setup(ctx: SpindleFrontendContext) {
   return () => {
     document.removeEventListener('visibilitychange',onVisibility); window.removeEventListener('pagehide',hidePreview)
     preview.close(); disposed=true; clearScanCommand(); clearTimeout(saveTimer); clearTimeout(savedTimer); clearInterval(clock)
-    listeners.forEach(fn => fn()); messages.destroy(); launcher.destroy(); dock?.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
+    listeners.forEach(fn => fn()); messages.destroy(); launcher.destroy(); sluushi.destroy(); dock?.destroy(); destroyWidget(); render(null,tab.root); tab.destroy(); removeStyle()
   }
 }
