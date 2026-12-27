@@ -176,6 +176,7 @@ def run(call, origin, width):
     touch(FOX, (width*.72, 280))
     click(FOX)
     wait('fixture.state().tabId === "sluushi"')
+    click('.lit-sluushi [data-settings]')
     js('Array.from(document.querySelectorAll(".lit-sluushi button")).find(b => b.textContent === "Reset Sluushi button position").click()')
     js('fixture.close(); fixture.remount()')
     at(FOX, fox0); at(COMPASS, compass1)

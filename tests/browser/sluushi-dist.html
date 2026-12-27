@@ -45,7 +45,7 @@ const ctx = {
   sendToBackend(m) {
     if (m.type === 'get_state') queueMicrotask(snapshot)
     if (m.type === 'sluushi' && m.action === 'open') queueMicrotask(() => backend.emit({type:'sluushi_view',chatId:chat,requestId:m.requestId,
-      view:{lines:[{role:'sluushi',text:'Test reply'}],connection:'Fixture',model:'Fixture',canAsk:true,canStory:true,commentary:false}}))
+      view:{scope:'none',recentCount:16,context:{userTurns:0,assistantTurns:0,fits:true,note:'No story context.'},lines:[{role:'sluushi',text:'Test reply'}],connection:'Fixture',model:'Fixture',canAsk:true,canStory:true,commentary:false}}))
   },
   messages:{getRecent:() => [row], getLatestMessageId:() => row.id}, events:{on:subscribe},
   dom:{addStyle(css) { const el = document.head.appendChild(document.createElement('style')); el.textContent = css; return () => el.remove() }},
