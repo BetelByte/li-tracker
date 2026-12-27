@@ -1,47 +1,20 @@
-"""From the repo root: bun run build:frontend && python tests/browser/check-sluushi-dist.py
-Requires a local Chromium and matching chromedriver. Set CHROMIUM to select the binary.
-Only serve the test page and the existing dist/frontend.js. Use a fresh, temporary profile.
-"""
+"""Dock interaction checks and shared Chromium session. Run directly for a local dist build."""
 import json
 import os
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 HERE = Path(__file__).resolve().parent
-DIST = HERE.parents[1] / 'dist/frontend.js'
 FOX = '.lit-sluushi-launcher'
 COMPASS = '.lit-compass'
 FOX_KEY = 'li-tracker:sluushi-launcher-position'
 COMPASS_KEY = 'li-tracker:journal-compass-position'
-
-
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        files = {'/': (HERE / 'sluushi-dist.html', 'text/html'),
-                 '/dist/frontend.js': (DIST, 'text/javascript')}
-        route = self.path.partition('?')[0]
-        if route not in files:
-            self.send_error(404)
-            return
-        path, mime = files[route]
-        data = path.read_bytes()
-        self.send_response(200)
-        self.send_header('Content-Type', mime + '; charset=utf-8')
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
-        self.wfile.write(data)
-
-    def log_message(self, *_):
-        pass
 
 
 @contextmanager
@@ -139,22 +112,11 @@ def run(call, origin, width):
         call('/actions', {'actions': [{'type': 'key', 'id': 'keyboard', 'actions': [
             {'type': 'keyDown', 'value': '\ue011'}, {'type': 'keyUp', 'value': '\ue011'}]}]})
 
-    def image(selector):
-        # Compare actual pixels, not URL strings. Two encodings can contain the same art.
-        result = call('/execute/async', {'args': [selector], 'script': '''
-          const img=document.querySelector(arguments[0]), done=arguments[1];
-          if (!img) return done({error:'missing img'});
-          img.decode().then(() => {
-            const canvas=document.createElement('canvas'); canvas.width=canvas.height=16;
-            const ctx=canvas.getContext('2d'); ctx.drawImage(img,0,0,16,16);
-            return {size:[img.naturalWidth,img.naturalHeight], pixels:canvas.toDataURL()};
-          }).then(done, e=>done({error:String(e)}));'''})
-        assert 'error' not in result, f'{selector} did not decode: {result}'
-        return result
+
 
     cdp('Emulation.setDeviceMetricsOverride', width=width, height=720, deviceScaleFactor=1, mobile=True)
     cdp('Emulation.setTouchEmulationEnabled', enabled=True)
-    call('/url', {'url': origin + ('?http' if width == 390 else '?blob')})
+    call('/url', {'url': origin + '/?installed'})
     wait('window.fixture?.ready')
     js('localStorage.clear(); fixture.remount()')
     assert js('return innerWidth') == width
@@ -166,15 +128,11 @@ def run(call, origin, width):
         assert b['left'] >= 0 and b['right'] <= width and b['top'] >= 40 and b['bottom'] <= box('#composer')['top'], b
     assert fb['left'] >= cb['right'] or cb['left'] >= fb['right'] or fb['bottom'] <= cb['top'] or cb['bottom'] <= fb['top'], 'Launchers overlap on mount'
 
-    portrait = image(FOX + ' img')
-    tab = image('[data-tab="sluushi"] img')
+
     touch(FOX)
     wait('fixture.state().tabId === "sluushi"')
     assert js('return fixture.opens()') == 1, 'A tap must open the companion once'
-    panel = image('.lit-sluushi-header img')
-    assert image('.lit-sluushi-line img') == portrait, 'Reply portrait differs from the launcher'
-    assert portrait == panel and panel['size'] == [144, 144], f'Expected the 144px portrait in both places; got {portrait["size"]} and {panel["size"]}'
-    assert tab['size'] == [80, 80] and tab['pixels'] != portrait['pixels'], f'Expected a distinct 80px tab icon; got {tab["size"]}'
+
     js('fixture.close()')
 
     touch(FOX, (width*.78, 340))
@@ -236,16 +194,9 @@ def run(call, origin, width):
     assert js('return document.querySelector(".lit-sluushi-launcher").innerText.trim()') == 'S'
     assert js('return document.querySelector(".lit-sluushi-launcher").ariaLabel') == 'Open Sluushi'
     assert not js('return fixture.errors.length'), js('return fixture.errors')
-    print(f'PASS: {width}px. Launcher and panel: {panel["size"]}. Tab: {tab["size"]}. Independent drag, storage, Home, bounds, composer and choices.')
+    print(f'PASS: {width}px independent dock positions, bounds, Home, remount, composer, choices and accessible PNG fallback.')
 
 
 if __name__ == '__main__':
-    if not DIST.is_file():
-        raise SystemExit('Missing dist/frontend.js. Run bun run build:frontend first.')
-    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server, session() as browser_call:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            for w in (320, 390):
-                run(browser_call, f'http://127.0.0.1:{server.server_port}/', w)
-        finally:
-            server.shutdown()
+    import runpy
+    runpy.run_path(str(HERE/'check-sluushi-host.py'), run_name='__main__')

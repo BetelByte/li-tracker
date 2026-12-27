@@ -1,0 +1,22 @@
+// Built in scratch. Every import points into the same local Lumiverse frontend.
+import { createElement } from 'HOST/node_modules/react'
+import { createRoot } from 'HOST/node_modules/react-dom/client'
+import { createDynamicExtensionIcon } from 'HOST/src/components/icons/DynamicExtensionIcon'
+import { selectFrontendBundle } from 'HOST/src/lib/spindle/frontend-bundle-selection'
+import { createFrontendAssetsAPI, getFrontendAssetModuleUrl, getFrontendAssetVersion } from 'HOST/src/lib/spindle/frontend-assets'
+
+export function renderIcon(button, source) {
+  const root = createRoot(button)
+  root.render(createElement(createDynamicExtensionIcon(source), { size: 20, strokeWidth: 1.5 }))
+  return () => root.unmount()
+}
+
+export function assetHost({extensionId, manifest}) {
+  const selection = selectFrontendBundle(manifest, false)
+  const entry = getFrontendAssetModuleUrl(extensionId, selection.assetEntry, selection.assetVersion)
+  const version = selection.cacheKey?.trim() || `${manifest.identifier}:${manifest.version}:${selection.kind}:${selection.entry}`
+  const bundleUrl = `/api/v1/spindle/${extensionId}/${selection.endpoint}?v=${encodeURIComponent(version)}`
+  const assets = createFrontendAssetsAPI({extensionId, cacheKey:getFrontendAssetVersion(manifest),
+    assertActive() {}, importModule: url => import(url)})
+  return {assets, bundleUrl, entry}
+}

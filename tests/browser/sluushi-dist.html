@@ -1,14 +1,14 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' blob:; connect-src 'self'; style-src 'unsafe-inline'; img-src data: blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' blob:; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:">
 <style>
   body { margin:0 }
   [data-component=ChatView] { position:fixed; inset:40px 0 0; display:flex; flex-direction:column; justify-content:flex-end }
   #dock { position:relative }
   #composer { box-sizing:border-box; width:100%; height:64px; resize:none }
   #panel { position:fixed; inset:36px 0 0; background:white; overflow:auto }
-  #tabs img { width:32px; height:32px }
+  #tabs button { vertical-align:top }
   [hidden] { display:none !important }
 </style>
 <nav id="tabs" aria-label="Drawer tabs"></nav>
@@ -16,7 +16,7 @@
 <div id="panel" hidden></div>
 <script type="module">
 // The host supplies only placement, registration, events and synthetic state.
-// Fetch only the distribution JS. Do not repair asset URLs or serve sidecar files.
+import { renderIcon, assetHost } from '/host.js'
 const q = s => document.querySelector(s), noop = () => {}, subscribe = () => noop
 const errors = []
 window.addEventListener('error', e => errors.push(e.message))
@@ -52,21 +52,22 @@ const ctx = {
   ui:{mount(name) { if (name !== 'chat_bottom_dock') throw Error(name); return q('#dock') },
     events:{getDrawerState:state,onDrawerChange:drawer.on,getKeyboardState:() => ({visible:false}),onKeyboardChange:subscribe},
     registerInputBarAction:() => ({onClick:subscribe,destroy:noop}),
-    registerDrawerTab({id, title, iconUrl}) {
+    registerDrawerTab({id, title, iconUrl, iconSvg}) {
       const root = q('#panel').appendChild(document.createElement('section')), active = channel()
       root.hidden = true; tabs.set(id,{root,active})
       const btn = q('#tabs').appendChild(document.createElement('button'))
-      btn.dataset.tab = id; btn.ariaLabel = title; btn.onclick = () => show(id)
-      if (iconUrl) btn.appendChild(new Image()).src = iconUrl
-      else btn.textContent = title
-      return {tabId:id,root,activate:() => show(id),onActivate:active.on,destroy() { root.remove(); btn.remove(); tabs.delete(id) }}
+      btn.dataset.tab = id; btn.title = title; btn.onclick = () => show(id)
+      const unmountIcon = renderIcon(btn, {iconUrl,iconSvg})
+      return {tabId:id,root,activate:() => show(id),onActivate:active.on,destroy() { unmountIcon(); root.remove(); btn.remove(); tabs.delete(id) }}
     }},
 }
 window.fixture = {errors, opens:() => opens, close:() => show(null), state, enableChoices() { choices = true; snapshot() }}
 try {
-  let url = '/dist/frontend.js'
-  if (location.search !== '?http') {
-    const response = await fetch(url)
+  const host = assetHost(await (await fetch('/config.json')).json())
+  ctx.assets = host.assets
+  let url = host.entry
+  if (!url) {
+    const response = await fetch(host.bundleUrl)
     if (!response.ok) throw Error(`Frontend HTTP ${response.status}`)
     url = URL.createObjectURL(await response.blob())
   }

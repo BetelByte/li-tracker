@@ -1,6 +1,6 @@
 import { render } from 'preact'
 import type { SpindleDrawerTabHandle, SpindleFrontendContext, SpindleInputBarActionHandle } from 'lumiverse-spindle-types'
-import portrait, { tabIcon } from '../assets/sluushi-icon'
+import { tabIconSvg } from '../assets/sluushi-tab'
 import { dockDrag } from './dock-drag'
 import { SLUUSHI_LIMITS as L, type SluushiRequest, type SluushiResponse, type SluushiView } from '../companion'
 import { readLocal, writeLocal } from './primitives'
@@ -13,19 +13,20 @@ const label = 'Open Sluushi'
 const storyContext = `Sends your question and up to 2 previous questions from this thread. Those questions are not evidence. Evidence is public text from up to ${L.tail} recent selected RP turns (${L.evidenceChars.toLocaleString('en-US')} characters total). No earlier model answers are sent.`
 const generalContext = 'Sends your question and up to 2 consecutive recent general question-and-answer pairs that used no RP text. No RP turns or earlier story answers are sent.'
 
-// The adjacent name (or the button's aria-label) names Sluushi to screen readers.
-// Keep a visible initial if a browser policy or an image error hides the picture.
-function Portrait() {
-  return <span class="lit-sluushi-portrait" aria-hidden="true"><span>S</span><img src={portrait} alt="" draggable={false} onError={e=>{e.currentTarget.hidden=true}}/></span>
-}
-
 export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefined):{destroy():void} {
   // Older hosts can provide only the journal tab. Do not render into its root.
   let tab:SpindleDrawerTabHandle
   try {
-    tab=ctx.ui.registerDrawerTab({id:'sluushi',title:'Sluushi',description:'Ask your out-of-character companion',iconUrl:tabIcon,keywords:['companion','story','recap']})
+    tab=ctx.ui.registerDrawerTab({id:'sluushi',title:'Sluushi',description:'Ask your out-of-character companion',iconSvg:tabIconSvg,keywords:['companion','story','recap']})
     if(!tab?.root || !tab.onActivate || !tab.activate || !tab.destroy || tab.root.classList.contains('lit-tab-root')) return {destroy(){}}
   } catch { return {destroy(){}} }
+  // Resolve from the extension's declared public directory, not the bundle URL.
+  // Spindle can load the entry as a blob while serving this PNG from its versioned route.
+  const portrait = ctx.assets?.url('sluushi.png')
+  function Portrait() {
+    // The adjacent name or button label names the image for screen readers.
+    return <span class="lit-sluushi-portrait" aria-hidden="true"><span>S</span><img src={portrait} hidden={!portrait} alt="" draggable={false} onError={e=>{e.currentTarget.hidden=true}}/></span>
+  }
   const removeStyle = ctx.dom.addStyle(css), ui = ctx.ui.events
   const off:Array<()=>void> = [], denied = new Set<string>()
   tab.root.classList.add('lit-sluushi-root')
