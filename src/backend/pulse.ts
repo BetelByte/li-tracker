@@ -1,3 +1,18 @@
+import type { ScenePulsePace } from '../shared'
+
+export const pulseMarker = 'Private scene direction (do not quote):'
+export function isPulsePace(value:unknown):value is ScenePulsePace {
+  return value==='auto' || value==='hold' || value==='advance' || value==='neutral'
+}
+export function paceDirection(pace:ScenePulsePace, detected:string|null, requested:boolean) {
+  if (pace==='hold') return 'Stay with the current moment. Show one immediate detail without moving the scene forward.'
+  if (pace==='advance') return 'Move the scene forward by one small, observable consequence of an action already taken. Leave the player’s decision open.'
+  return requested ? PULSE_SUGGESTION : pace==='auto' ? detected : null
+}
+export function paceNote(direction:string) {
+  return `${pulseMarker} ${direction} Follow the player’s pace and limits; do not invent a threat or secret.`
+}
+
 export type PulseMessage = {readonly role: string; readonly content: string}
 export type PulseAssessment = {band: 'learning' | 'steady' | 'repeating'; reason: string; suggestion: string | null}
 type UserFeature = {readonly role: 'user'; readonly length: number; readonly neutral: boolean; readonly asksForMore: boolean; readonly requestedPace: boolean}

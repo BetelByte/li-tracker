@@ -94,7 +94,7 @@ export function mountMessages(ctx:SpindleFrontendContext,get:()=>Model,send:(m:F
     const observe=(m:RawMessage)=>{
       if(committed || !active || m.chat_id!==targetChat || !m.is_user || before.has(m.id) || m.content!==title) return
       committed=true;e.selected=title;writeLocal(key,title)
-      if(tag===CYOA_TAGS.major && ctx.getActiveChat().chatId===targetChat && choiceEnabled(get().settings,tag) && !send({type:'record_major',choice:title,messageId:id})) e.error='Choice sent. The journal could not record it.'
+      if(tag===CYOA_TAGS.major && ctx.getActiveChat().chatId===targetChat && choiceEnabled(get().settings,tag) && !send({type:'record_major',chatId:targetChat!,choice:title,messageId:id})) e.error='Choice sent. The journal could not record it.'
     }
     const attempt={observe};sending=attempt; e.confirm=undefined; e.error=undefined; refresh()
     try {

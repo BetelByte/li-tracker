@@ -48,7 +48,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   const send = (msg: FrontendMessage) => {
     if (disposed) return false
-    if (msg.type === 'get_scene_pulse' || msg.type === 'snooze_scene_pulse' || msg.type === 'request_scene_nudge') {
+    if (msg.type === 'get_scene_pulse' || msg.type === 'snooze_scene_pulse' || msg.type === 'request_scene_nudge' || msg.type === 'set_scene_pulse_pace') {
       if (!pulseAvailable() || msg.chatId !== model.chatId || (msg.type !== 'get_scene_pulse' && confirmedPulseMode !== 'nudge')) return false
     }
     if (msg.type === 'get_state' && msg.chatId !== undefined) {
@@ -56,7 +56,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (msg.chatId!==model.chatId || msg.chatId!==ctx.getActiveChat().chatId || chatsRevoked || !model.hasUser || (drawer && (!drawer.open || drawer.tabId!==tab.tabId))) return false
     }
     if (msg.type === 'get_state' && model.scanPending) checkingScan = true
-    if (msg.type === 'correct_record') {
+    if (msg.type === 'correct_record' || msg.type==='set_writer_focus') {
       if (msg.chatId !== model.chatId || msg.chatId !== ctx.getActiveChat().chatId) return false
       flushSave()
     }
@@ -104,7 +104,7 @@ export function setup(ctx: SpindleFrontendContext) {
   function save(patch: Partial<Settings>) {
     // The preview comes from the same cached snapshot as the macro. Hide it until
     // the backend applies a change that can remove projected facts.
-    if (patch.enabled !== undefined || patch.trackers || patch.cyoa) model.writerBrief=undefined
+    if (patch.enabled !== undefined || patch.plotCue!==undefined || patch.trackers || patch.cyoa) {model.writerBrief=undefined;model.plotCue=undefined;model.cueStatus=undefined}
     setSettings({...model.settings,...patch}); draft = {...draft,...patch}; model.saving = 'Saving…'
     if (patch.weatherWidget !== undefined) writeLocal('weather-open',patch.weatherWidget)
     queueRender(); clearTimeout(saveTimer); clearTimeout(savedTimer)
@@ -178,7 +178,7 @@ export function setup(ctx: SpindleFrontendContext) {
     if (chat === activeChat) return
     preview.close(); scans.changeChat(); clearScanCommand(); model.hasUser=undefined
     model.scenePulse=undefined
-    activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.writerBrief=undefined; model.waitingForFirstMessage=undefined
+    activeChat = chat; launcher.refresh(); model.chatId=chat; model.state=null; model.writerBrief=undefined; model.plotCue=undefined; model.cueStatus=undefined; model.waitingForFirstMessage=undefined
     model.error=undefined; model.scan=undefined; model.correctionResult=undefined
     queueRender()
   }
@@ -204,6 +204,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (!msg.hasUser || chatsRevoked || !msg.permissions.chats) { model.scenePulse=undefined; scans.changeChat(); clearScanCommand(); model.scan=undefined }
       else if (chat) updateScan(msg.scanStatus,true)
       model.state=msg.state; model.writerBrief=msg.hasUser && !chatsRevoked && msg.permissions.chats ? msg.writerBrief : undefined; model.waitingForFirstMessage=msg.waitingForFirstMessage; model.permissions=msg.permissions; model.hasUser=msg.hasUser
+      model.plotCue=model.writerBrief===undefined ? undefined : msg.plotCue; model.cueStatus=model.plotCue ? msg.cueStatus : undefined
       if (sent && Object.keys(sent).every(key => {
         const k=key as keyof Settings, actual=msg.settings[k], expected=sent?.[k]
         return typeof expected === 'object' && expected !== null ? Object.entries(expected).every(([p,v]) => (actual as unknown as Record<string,unknown>)?.[p] === v) : actual === expected
@@ -211,7 +212,7 @@ export function setup(ctx: SpindleFrontendContext) {
         sent=undefined
         if (!draft) { model.saving='Saved'; savedTimer=setTimeout(() => {model.saving='';queueRender()},1800) }
       }
-      if (sent?.trackers || draft?.trackers || sent?.cyoa || draft?.cyoa || sent?.enabled !== undefined || draft?.enabled !== undefined) model.writerBrief=undefined
+      if (sent?.trackers || draft?.trackers || sent?.cyoa || draft?.cyoa || sent?.enabled !== undefined || draft?.enabled !== undefined || sent?.plotCue!==undefined || draft?.plotCue!==undefined) {model.writerBrief=undefined;model.plotCue=undefined;model.cueStatus=undefined}
       setSettings({...msg.settings,...sent,...draft})
     } else if (msg.type === 'options') model.options=msg.options
     else if (msg.type === 'scan_status') { if (model.hasUser && !chatsRevoked && model.permissions.chats) updateScan(msg.status,false) }
@@ -236,7 +237,7 @@ export function setup(ctx: SpindleFrontendContext) {
     }
     if (previewRevoked.has('chat_mutation')) model.scenePulse=undefined
     if (previewRevoked.size) preview.close()
-    if (chatsRevoked) { model.scenePulse=undefined; model.writerBrief=undefined; scans.changeChat(); clearScanCommand(); model.scan=undefined }
+    if (chatsRevoked) { model.scenePulse=undefined; model.writerBrief=undefined; model.plotCue=undefined; model.cueStatus=undefined; scans.changeChat(); clearScanCommand(); model.scan=undefined }
     queueRender(); request()
   }
   const onChat = () => {changeChat(ctx.getActiveChat().chatId);send({type:'get_state'})}

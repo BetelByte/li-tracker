@@ -1,18 +1,20 @@
 import type { LlmMessageDTO } from 'lumiverse-spindle-types'
-import type { ScenePulseView, Settings } from '../shared'
-import { assessPulseFeatures, pulseFeatures, PULSE_SUGGESTION, PULSE_WINDOW_ROWS, type PulseFeature } from './pulse'
+import type { ScenePulsePace, ScenePulseView, Settings } from '../shared'
+import { assessPulseFeatures, pulseFeatures, paceDirection, paceNote, PULSE_WINDOW_ROWS, type PulseFeature } from './pulse'
 
-export interface PulseRow { id:string; index:number; role:'user'|'assistant'; content:string }
+export interface PulseRow { id:string; index:number; role:'user'|'assistant'; content:string; swipe?:number }
 type Sample = Omit<PulseRow,'content'> & { feature:PulseFeature }
-const sample = ({id,index,role,content}:PulseRow):Sample => ({id,index,role,feature:pulseFeatures({role,content})})
+const sample = ({id,index,role,content,swipe}:PulseRow):Sample => ({id,index,role,swipe,feature:pulseFeatures({role,content})})
 const pauseTurns=3
 
-/** Transient, scoped to the verified account and chat. No text or prompt is kept. */
+/** Transient, scoped to the verified account and chat. Keeps no story text or assembled prompt. */
 export class PulseWindow {
   private rows:Sample[]=[]
   private assessment=assessPulseFeatures([])
   private fresh?:string // Only a new, observed, committed user send can authorize a nudge.
-  private used?:string
+  constructor(private pace:ScenePulsePace='auto') {}
+  private assembled=new Set<string>()
+  private lastAdded:ScenePulseView['lastAdded']=null
   private lastUserIndex=-1
   private tick=0
   private seen=new Set<string>() // Ignore replayed sends, including shortly after a row was deleted.
@@ -60,7 +62,7 @@ export class PulseWindow {
     if (pos<0 && this.rows.at(-1) && this.rows.at(-1)!.index>=row.index) return false
     if (pos>=0 && this.rows[pos].index!==row.index) return false // Structural change: rehydrate.
     const next=sample(row)
-    if (pos>=0 && row.role==='assistant' && JSON.stringify(this.rows[pos].feature)===JSON.stringify(next.feature)) return true
+    if (pos>=0 && row.role==='assistant' && row.swipe===this.rows[pos].swipe && JSON.stringify(this.rows[pos].feature)===JSON.stringify(next.feature)) return true
     if (pos<0) this.rows.push(next); else this.rows[pos]=next
     this.version++; this.rows=this.rows.slice(-PULSE_WINDOW_ROWS); this.remember(row.id)
     this.fresh=undefined; this.cancelManual(); this.assess()
@@ -70,34 +72,54 @@ export class PulseWindow {
     return raw.is_user===false && raw.content==='' && typeof raw.index_in_chat==='number' && raw.index_in_chat>(this.rows.at(-1)?.index ?? -1)
   }
   cancelManual() { this.manual=undefined; this.veto=false }
+  cancelPending() { this.fresh=undefined; this.cancelManual(); this.version++ }
+  setPace(pace:ScenePulsePace) {
+    if (pace!==this.pace) { this.pace=pace; this.cancelPending() }
+  }
+  private get limited() {
+    return this.rows.filter(r=>r.role==='user').slice(-8).some(r=>r.feature.role==='gap' || r.feature.role==='user' && r.feature.requestedPace)
+  }
   request() {
     // A tap authorizes one normal prompt, not a generation. An explicit limit in
     // the conversation still wins, even before enough history exists for a band.
-    this.veto=this.rows.filter(r=>r.role==='user').slice(-8).some(r=>r.feature.role==='gap' || r.feature.role==='user' && r.feature.requestedPace)
+    this.veto=this.limited
     const last=this.rows.at(-1)
-    this.manual=this.veto || !this.ready ? undefined : {userId:last?.role==='user' && last.id!==this.used ? last.id : undefined}
+    this.manual=this.veto || !this.ready ? undefined : {userId:last?.role==='user' && !this.assembled.has(last.id) ? last.id : undefined}
   }
   pause() { this.cancelManual(); this.through=this.tick+pauseTurns; this.policyPause=true }
-  private get suggestion() { return this.manual ? PULSE_SUGGESTION : this.assessment.suggestion }
-  private get eligible() { return this.ready && (this.manual?.userId || this.fresh && this.fresh!==this.used && this.tick>this.through && !!this.assessment.suggestion) }
-  view(settings:Settings, hasAccess:boolean):ScenePulseView {
+  private get direction() { return paceDirection(this.pace,this.assessment.suggestion,!!this.manual) }
+  private get pending() {
+    if (!this.ready || this.limited) return null
+    const direction=this.direction
+    const automatic=this.fresh && !this.assembled.has(this.fresh) && this.tick>this.through
+    return direction && (this.manual || automatic) ? paceNote(direction) : null
+  }
+  view(settings:Settings, hasAccess:boolean, staged=false):ScenePulseView {
     const remaining=Math.max(0,this.through-this.tick)
+    const queuedNote=settings.scenePulseMode==='nudge' && settings.autoInject && hasAccess && !staged ? this.pending : null
     const delivery=settings.scenePulseMode==='observe' ? 'Observe only. Nothing will be sent.'
       : !settings.autoInject || !hasAccess ? 'Nothing will be sent. Automatic injection and interceptor access are required.'
-      : this.veto ? 'Nothing will be sent. A recent user limit or unclear message takes priority.'
+      : staged ? 'A staged player choice takes priority. No nudge will be sent.'
+      : this.veto || this.limited ? 'Nothing will be sent. A recent user limit or unclear message takes priority.'
       : this.manual ? this.manual.userId ? 'Requested for the next normal reply to this user message.' : 'Requested for the next normal reply after your next send.'
-      : this.tick<=this.through ? `${this.policyPause ? 'Keep this pace' : 'Added to prompt'}. No nudge now${remaining ? ` or for the next ${remaining} user ${remaining===1?'send':'s'}` : ''}.`
-      : this.eligible ? 'Planned for the next normal reply to this user message.' : 'No writer nudge is pending.'
-    return {...this.assessment,suggestion:this.suggestion,delivery}
+      : this.pace==='neutral' ? 'Neutral. No automatic direction.'
+      : this.through>0 && this.tick<=this.through ? `${this.policyPause ? 'Paused' : 'Cooldown'}. No nudge now${remaining ? ` or for the next ${remaining} user ${remaining===1?'send':'s'}` : ''}.`
+      : queuedNote ? 'Planned for the next normal reply to this user message.' : this.pace==='hold' || this.pace==='advance' ? 'Waiting for your next saved send. No direction is queued yet.' : 'No writer nudge is pending.'
+    return {...this.assessment,pace:this.pace,queuedNote,lastAdded:this.lastAdded,delivery}
   }
   /** Called only on a real normal request. Never wait for the event queue here. */
-  take(messages:LlmMessageDTO[]):string|null {
-    if (!this.eligible) return null
+  take(messages:LlmMessageDTO[], blocked=false):string|null {
     const latest=messages.findLast(m=>m.__isChatHistory || m.sourceMessageId!==undefined || m.sourceIndexInChat!==undefined)
     const user=this.rows.at(-1)
-    if (!user || latest?.__isChatHistory!==true || latest.role!=='user' || latest.sourceMessageId!==user.id || latest.sourceIndexInChat!==user.index || (this.manual?.userId ?? this.fresh)!==user.id) return null
-    const suggestion=this.suggestion
-    this.cancelManual(); this.used=user.id; this.through=this.tick+pauseTurns; this.policyPause=false
-    return suggestion
+    if (user?.role!=='user' || latest?.__isChatHistory!==true || latest.role!=='user' || latest.sourceMessageId!==user.id || latest.sourceIndexInChat!==user.index || this.assembled.has(user.id)) return null
+    const note=!blocked && (this.manual?.userId ?? this.fresh)===user.id ? this.pending : null
+    // Even an undirected live assembly closes this row to later manual requests.
+    this.assembled.add(user.id)
+    if (this.assembled.size>2*PULSE_WINDOW_ROWS) this.assembled.delete(this.assembled.values().next().value!)
+    this.cancelPending()
+    if (note) {
+      this.lastAdded={note,userIndex:user.index}; this.through=this.tick+pauseTurns; this.policyPause=false
+    }
+    return note
   }
 }

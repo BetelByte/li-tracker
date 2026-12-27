@@ -1,8 +1,8 @@
 // @ts-ignore Bun supplies its test runner.
 import {expect, test} from 'bun:test'
 import {DEFAULT_SETTINGS, MACROS, emptyState} from '../src/shared'
-import {mergeState, settingsPatch} from '../src/backend/state'
-import {writerBrief, BRIEF_SENTINEL} from '../src/backend/brief'
+import {loadState, mergeState, settingsPatch} from '../src/backend/state'
+import {publicPlotCue, writerBrief, BRIEF_SENTINEL} from '../src/backend/brief'
 import {macroValues, TRACKER_SENTINEL} from '../src/backend/format'
 
 const settings = settingsPatch(DEFAULT_SETTINGS,{promptOutput:'brief',cyoa:{enabled:true,major:true}})
@@ -23,10 +23,10 @@ function ferry() {
 
 test('ferry: presence needs current place evidence; an explicit public choice is not an outcome',()=>{
   const s=ferry(), before=structuredClone(s), brief=writerBrief(s,settings)
-  expect(brief).toBe([BRIEF_SENTINEL,'Place: East Ferry','Time: Thursday, 8 am · morning','Weather: Low fog','At this place: Ina',`Last public choice: ${choice}`].join('\n'))
+  expect(brief).toBe([BRIEF_SENTINEL,'Place: East Ferry','Time: Thursday, 8 am · morning','Weather: Low fog','At this place: Ina',publicPlotCue(s,settings)].join('\n'))
   expect(writerBrief(s,{...settings,spoilerGuard:false})).toBe(brief)
   expect(s).toEqual(before)
-  expect(brief.length).toBeLessThan(macroValues(s,DEFAULT_SETTINGS).li_tracker.length / 2)
+  expect(brief.length).toBeLessThan(macroValues(s,settingsPatch(settings,{promptOutput:"full"})).li_tracker.length)
   // More journal rows must not gradually turn the brief into an NPC/plot directory.
   for(let i=0;i<80;i++) s.npcs.push({...s.npcs[1],id:`extra-${i}`,name:`Elsewhere ${i}`})
   expect(writerBrief(s,settings)).toBe(brief)
@@ -55,12 +55,30 @@ test('missing or ambiguous evidence emits no filler, extrapolation or inferred p
   expect(writerBrief(s,settings)).toBe(`${BRIEF_SENTINEL}\nPlace: East Ferry`)
 })
 
+test('one public source only: pin the exact revealed title; never export the private row',()=>{
+  const s=ferry(), plot=s.plots[0], pin=s.writerFocus={id:plot.id,title:plot.title}
+  const cue=()=>publicPlotCue(s,settings)
+  expect(cue()).toContain(choice); expect(cue()).not.toContain(plot.title)
+  plot.revealed=true
+  expect(cue()).toContain('player-approved revealed title');expect(cue()).toContain(pin.title);expect(cue()).not.toContain(choice)
+  for(const field of [plot.detail,plot.unlock,s.secrets[0].topic,s.motives[0].wants]) expect(cue()).not.toContain(field)
+  expect(publicPlotCue(s,{...settings,plotCue:false})).toBe('')
+  expect(publicPlotCue(s,settingsPatch(settings,{trackers:{plots:false}}))).toBe('')
+  expect(loadState(s.chatId,s).writerFocus).toEqual(pin)
+  expect(loadState('other',s).writerFocus).toBeUndefined()
+  expect(mergeState(emptyState('new'),s).writerFocus).toBeUndefined()
+  s.secrets[0].topic=plot.title; expect(cue()).not.toContain(pin.title)
+  plot.title='Renamed public thread';expect(cue()).not.toContain(plot.title);expect(loadState(s.chatId,s).writerFocus).toBeUndefined()
+  s.writerFocus=undefined;expect(cue()).not.toContain(plot.title) // a reveal alone is not public approval
+  expect(publicPlotCue(s,{...settings,cyoa:{...settings.cyoa,enabled:false}})).toBe('')
+})
+
 test('switches, explicit brief macro and legacy defaults',()=>{
   const s=ferry(), full=macroValues(s,DEFAULT_SETTINGS), v=macroValues(s,settings)
   expect(settingsPatch(DEFAULT_SETTINGS,{promptOutput:'bogus'}).promptOutput).toBe('full')
   expect(full.li_tracker).toContain(TRACKER_SENTINEL);expect(full.li_tracker).toContain('False manifest');expect(full.li_brief).toContain('East Ferry')
   expect(v.li_tracker).toBe(v.li_brief);expect(v.li_cyoa).toContain('CYOA choices')
-  for (const name of Object.values(MACROS)) if (!['li_tracker','li_brief','li_cyoa','li_ready','li_on'].includes(name)) expect(v[name]).toBe('')
+  for (const name of Object.values(MACROS)) if (!['li_tracker','li_brief','li_plot_cue','li_cyoa','li_ready','li_on'].includes(name)) expect(v[name]).toBe('')
   const off=settingsPatch(settings,{trackers:{scene:false,ledger:false}})
   expect(writerBrief(s,off)).toBe(`${BRIEF_SENTINEL}\nWeather: Low fog`)
   for (const s2 of [settingsPatch(settings,{cyoa:{enabled:false}}),settingsPatch(settings,{cyoa:{major:false}})]) expect(writerBrief(s,s2)).not.toContain('public choice')

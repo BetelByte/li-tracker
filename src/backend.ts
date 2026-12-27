@@ -2,9 +2,9 @@ import type { InterceptorContextDTO, LlmMessageDTO, MacroDefinitionDTO, MacroInv
 import { DEFAULT_SETTINGS, MACROS, emptyState, type BackendMessage, type FrontendMessage, type ScanStatus, type Settings, type TrackerState } from './shared'
 import { macroValues, TRACKER_SENTINEL } from './backend/format'
 import { SluushiService } from './backend/sluushi'
-import { BRIEF_SENTINEL } from './backend/brief'
+import { approvedTitle, BRIEF_SENTINEL } from './backend/brief'
 import { PulseWindow, type PulseRow } from './backend/pulse-window'
-import { PULSE_WINDOW_ROWS } from './backend/pulse'
+import { isPulsePace, pulseMarker, PULSE_WINDOW_ROWS } from './backend/pulse'
 import { drawerState, scansEnabled } from './backend/sections'
 import { harvest } from './backend/harvest'
 import { committedReply, findCommittedReply, latestSavedUserBefore, savedUserTurn, storyRole, TurnGate } from './backend/turn-gate'
@@ -33,6 +33,8 @@ interface Chat {
   id: string
   gate:TurnGate
   pulse?:PulseWindow
+  cueStatus?:string
+  pulseAction?:symbol
   pulseRead?:{window:PulseWindow; version:number; promise:Promise<void>}
   events:Promise<unknown>
   state?: TrackerState
@@ -78,7 +80,9 @@ function getChat(a: Account, id: string): Chat {
 }
 const path = (c: Chat) => `chats/${c.id}.json`
 function refreshMacros(c: Chat) {
-  c.values = macroValues(c.state ?? null,account(c.uid).settings,c.gate.armed)
+  const values=macroValues(c.state ?? null,account(c.uid).settings,c.gate.armed)
+  if (values.li_plot_cue!==c.values?.li_plot_cue) c.cueStatus=undefined
+  c.values=values
 }
 const noChat = macroValues(null,DEFAULT_SETTINGS)
 for (const name of Object.values(MACROS)) {
@@ -108,6 +112,8 @@ function load(c: Chat): Promise<TrackerState> {
     byChat.set(c.id,c)
     c.correctionGuard = loadGuard(raw,c.id)
     c.state = loadState(c.id,raw)
+    const pace=obj(raw).scenePulsePace
+    if (obj(raw).chatId===c.id && isPulsePace(pace)) c.state.scenePulsePace=pace
     refreshMacros(c)
     return c.state
   }).finally(() => { c.loading = undefined })
@@ -115,7 +121,7 @@ function load(c: Chat): Promise<TrackerState> {
 }
 function publish(a: Account, session?: string) {
   const c = a.active && spindle.permissions.has('chats') ? a.chats.get(a.active) : undefined
-  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,scanStatus:c?.scanStatus ?? null,settings:a.settings,writerBrief:c?.values?.li_brief ?? '',hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
+  send(a.uid,{type:'state',chatId:a.active ?? null,state:c?.state ? drawerState(c.state,a.settings) : null,scanStatus:c?.scanStatus ?? null,settings:a.settings,writerBrief:c?.values?.li_brief ?? '',plotCue:c?.values?.li_plot_cue ?? '',cueStatus:c?.cueStatus,hasUser:true,waitingForFirstMessage:!!c && !c.gate.armed,permissions:Object.fromEntries(permissions.map(p => [p,spindle.permissions.has(p)]))},session)
 }
 // The writer hook never reads chat history. Warm a small window in the event/UI path;
 // host-stamped source IDs at assembly bind a new send to its actual next reply.
@@ -128,18 +134,17 @@ function pulseRow(c:Chat, raw:unknown):PulseRow|null {
   const m=obj(raw), role=storyRole(m), index=m.index_in_chat
   if (!role || !validId(m.id) || m.chat_id!==c.id || typeof index!=='number' || !Number.isSafeInteger(index) || !c.gate.first || index<c.gate.first.index ||
     (role==='user' ? !savedUserTurn(c.id,m) : !c.gate.after(m))) return null
-  return {role,id:m.id,index,content:m.content as string}
+  return {role,id:m.id,index,content:m.content as string,swipe:typeof m.swipe_id==='number' ? m.swipe_id : undefined}
 }
 function publishPulse(c:Chat, session?:string) {
   const a=account(c.uid)
   if (!c.pulse || a.active!==c.id || !canObserve(c)) return
-  const pulse=c.pulse.view(a.settings,spindle.permissions.has('interceptor'))
-  if (a.settings.scenePulseMode==='nudge' && c.state?.cyoa.staged.length && a.settings.cyoa.enabled) pulse.delivery='A staged player choice takes priority. No nudge will be sent.'
+  const pulse=c.pulse.view(a.settings,spindle.permissions.has('interceptor'),!!c.state?.cyoa.staged.length && a.settings.cyoa.enabled)
   send(a.uid,{type:'scene_pulse',chatId:c.id,pulse},session)
 }
 async function warmPulse(c:Chat) {
   if (!canObserve(c)) return
-  const w=c.pulse ??= new PulseWindow(), version=w.version
+  const w=c.pulse ??= new PulseWindow(c.state?.scenePulsePace), version=w.version
   if (w.ready) return
   if (c.pulseRead?.window===w && c.pulseRead.version===version) return c.pulseRead.promise
   // Older hosts cannot bound a history read. Learn from new saved sends there instead.
@@ -373,7 +378,7 @@ async function scan(c: Chat, job:ScanJob) {
       if (cards && JSON.stringify(cards)!==JSON.stringify(await wait(cardContext(c,author)))) throw new StaleScan()
       verifyRevision()
       const success = !lastError || harvested
-      const next = success ? { ...result, cyoa:current.cyoa } : current
+      const next = success ? { ...result, cyoa:current.cyoa, writerFocus:current.writerFocus, scenePulsePace:current.scenePulsePace } : current
       const last = turns.at(-1)
       status('saving')
       return { ...next, updatedAt:success ? Date.now() : current.updatedAt, messageCount:success ? (last?.index_in_chat !== undefined ? last.index_in_chat + 1 : turns.length) : current.messageCount,
@@ -540,40 +545,61 @@ async function intercept(messages: LlmMessageDTO[], ctx: InterceptorContextDTO) 
     const owner = byChat.get(ctx.chatId)
     if (owner && owner.uid !== ctx.userId) return messages
     const a=account(ctx.userId), settings=a.settings, c = getChat(a,ctx.chatId)
-    if (!spindle.permissions.has('chats') || !settings.enabled || !settings.autoInject || ctx.signal?.aborted || ctx.generationType === 'quiet') return messages
+    if (!spindle.permissions.has('chats') || !settings.enabled || ctx.signal?.aborted || ctx.generationType === 'quiet') return messages
     // A selector, draft or prompt is not a saved turn. Use only the verified
     // cache here; chat selection and saved message events warm it.
     if (!c.state) return messages
     const values = c.values!
-    const claimedElsewhere = !ctx.isDryRun && [...c.offered].some(([generation,version]) => generation !== ctx.generationId && version === c.stagedVersion)
+    const runtimeDry=obj(ctx).dryRun
+    const live=(obj(ctx).preview===undefined || obj(ctx).preview===false) && (ctx.isDryRun===false || runtimeDry===false) && (ctx.isDryRun===undefined || ctx.isDryRun===false) && (runtimeDry===undefined || runtimeDry===false)
+    const claimedElsewhere = live && [...c.offered].some(([generation,version]) => generation !== ctx.generationId && version === c.stagedVersion)
     const staged = settings.cyoa.enabled && spindle.permissions.has('generation') && !claimedElsewhere ? c.state.cyoa.staged : []
     // Macros have already resolved. Treat an explicitly placed brief as a block,
     // including in full mode. Check cards separately so a brief never suppresses them.
     const blocks = messages.filter(m => !m.__isChatHistory && typeof m.sourceIndexInChat !== 'number').map(contentText)
+    const cue=values.li_plot_cue, cuePlaced=!!cue && blocks.some(block=>block.includes(cue))
+    const traceCue=(status:string)=>{
+      if (!live || !cue || ctx.generationType!=='normal' || c.cueStatus===status) return
+      c.cueStatus=status
+      if (a.active===c.id) publish(a)
+    }
+    if (!settings.autoInject) {
+      traceCue(cuePlaced ? 'Last live normal assembly: present in a preset block.' : 'Last live normal assembly: not present. Automatic injection was off.')
+      return messages
+    }
     const fullPlaced = blocks.some(block => block.includes(TRACKER_SENTINEL))
     const briefPlaced = blocks.some(block => block.includes(BRIEF_SENTINEL))
     // In legacy full mode a preset with the full block controls its own card instructions.
     const presetControlsCards = fullPlaced && settings.promptOutput === 'full'
     const note = staged.length ? `Private Li-Tracker note: apply these preparations now. Do not quote this note.\n${staged.map(p => `- ${p.title.replace(/\s+/g,' ')} (cost ${p.cost})`).join('\n')}` : ''
-    const parts = [fullPlaced || briefPlaced ? '' : values.li_tracker,
+    // A custom preset can place just the cue. Do not copy it a second time with the state block.
+    const alreadyPlaced=new Set<string>()
+    if (cuePlaced) alreadyPlaced.add(cue)
+    if (settings.promptOutput==='full' && !fullPlaced && !briefPlaced) {
+      // Compact presets can place individual sections instead of the full block.
+      for (const section of [values.li_scene,values.li_weather,values.li_outfits,values.li_relationships,values.li_secrets,values.li_stats,values.li_persona,values.li_npcs,values.li_plots,values.li_motives,values.li_ledger]) {
+        if (section && blocks.some(block=>block.includes(section))) alreadyPlaced.add(section)
+      }
+    }
+    const tracker=settings.promptOutput==='full' ? values.li_tracker.split('\n\n').filter(section=>!alreadyPlaced.has(section)).join('\n\n')
+      : cuePlaced ? values.li_tracker.split('\n').filter(line=>line!==cue).join('\n') : values.li_tracker
+    const parts = [fullPlaced || briefPlaced ? '' : tracker,
       presetControlsCards || blocks.some(block => block.includes(values.li_cyoa)) ? '' : values.li_cyoa, note].filter(Boolean)
     // Pulse exists only in the interceptor, never in a macro or stored Writer Brief.
     // Current Lumiverse builds pass `dryRun`; the SDK names it `isDryRun`.
     // Fail closed on missing/conflicting flags. No generation ID is needed: a
     // nudge is spent at assembly, once per saved user send, not at completion.
-    const runtimeDry=obj(ctx).dryRun
-    const live=(ctx.isDryRun===false || runtimeDry===false) && (ctx.isDryRun===undefined || ctx.isDryRun===false) && (runtimeDry===undefined || runtimeDry===false)
+    traceCue(cuePlaced ? 'Last live normal assembly: present in a preset block.' : cue && parts.some(part=>part.includes(cue)) ? 'Last live normal assembly: added by automatic injection.' : 'Last live normal assembly: cue not present.')
     if (settings.scenePulseMode==='nudge' && canObserve(c) && spindle.permissions.has('interceptor') && ctx.generationType==='normal' &&
-      live && !blocks.some(b=>b.includes('Private scene direction (do not quote):')) && !(settings.cyoa.enabled && c.state.cyoa.staged.length)) {
-      const suggestion=c.pulse?.take(messages)
-      if (suggestion) {
-        parts.push(`Private scene direction (do not quote): ${suggestion} Follow the player’s pace and limits; do not invent a threat or secret.`)
-        publishPulse(c)
-      }
+      live && c.pulse) {
+      const version=c.pulse.version
+      const blocked=!!c.pulseAction || blocks.some(b=>b.includes(pulseMarker)) || settings.cyoa.enabled && !!c.state.cyoa.staged.length
+      const pulseNote=c.pulse.take(messages,blocked)
+      if (pulseNote) parts.push(pulseNote)
+      if (c.pulse.version!==version) publishPulse(c)
     }
-    if (settings.scenePulseMode==='nudge' && live && ctx.generationType==='normal' && settings.cyoa.enabled && c.state.cyoa.staged.length) c.pulse?.cancelManual()
     if (!parts.length) return messages
-    if (staged.length && ctx.generationId && !ctx.isDryRun && spindle.permissions.has('generation')) {
+    if (staged.length && ctx.generationId && live && spindle.permissions.has('generation')) {
       c.offered.set(ctx.generationId,c.stagedVersion)
       if (c.offered.size > 64) c.offered.delete(c.offered.keys().next().value!)
       // Some hosts send GENERATION_STARTED before assembly. Consume after the
@@ -610,7 +636,7 @@ spindle.permissions.onChanged(({permission,granted}) => {
       for (const a of accounts.values()) for (const c of a.chats.values()) {
         c.revision++; cancelScan(c,'superseded')
         if (permission==='chat_mutation' || permission==='chats') { c.pulse=undefined; c.gate.reset(); refreshMacros(c); c.turns.clear(); c.forced=false; c.full=false }
-        if (permission==='interceptor') c.pulse?.cancelManual()
+        if (permission==='interceptor') c.pulse?.cancelPending()
         if (permission==='generation' || permission==='interceptor' || permission==='chats') { c.offered.clear(); c.starts.clear() }
       }
     }
@@ -644,15 +670,16 @@ async function frontend(payload: unknown, uid: string, session?: string) {
       const next = settingsPatch(a.settings,message.settings)
       await saveAccountSettings(spindle,uid,next)
       // Reply format and future time limits do not change a running job's inputs.
-      const keepJobs = Object.keys(obj(message.settings)).every(k => k === 'promptOutput' || k === 'scanTimeoutSeconds' || k === 'scenePulseMode')
+      const keepJobs = Object.keys(obj(message.settings)).every(k => k === 'promptOutput' || k === 'plotCue' || k === 'scanTimeoutSeconds' || k === 'scenePulseMode')
       if (a.settings.model!==next.model || a.settings.connectionId!==next.connectionId || a.settings.enabled!==next.enabled) sluushi.invalidate(uid)
+      const pulseChanged=a.settings.scenePulseMode!==next.scenePulseMode || a.settings.autoInject!==next.autoInject
       a.settings = next
       if (!keepJobs) a.revision++
       for (const c of a.chats.values()) {
         refreshMacros(c)
         if (!next.enabled || next.scenePulseMode==='off') c.pulse=undefined
         else {
-          if (next.scenePulseMode!=='nudge' || !next.autoInject) c.pulse?.cancelManual()
+          if (pulseChanged) c.pulse?.cancelPending()
           if (a.active===c.id) { void warmPulse(c); publishPulse(c) }
         }
         if (keepJobs) continue
@@ -704,15 +731,12 @@ async function frontend(payload: unknown, uid: string, session?: string) {
   }
   await findActive(a)
   const c = a.active ? getChat(a,a.active) : undefined
-  if (message.type==='snooze_scene_pulse' || message.type==='get_scene_pulse' || message.type==='request_scene_nudge') {
+  if (message.type==='get_scene_pulse') {
     if (!c || message.chatId!==c.id || !settings.enabled || settings.scenePulseMode==='off' || !spindle.permissions.has('chats')) return
-    if (message.type!=='get_scene_pulse' && (settings.scenePulseMode!=='nudge' || (await spindle.chats.getActive(uid))?.id!==c.id || a.active!==c.id || a.settings!==settings)) return
     if (!canObserve(c)) {
-      send(uid,{type:'scene_pulse',chatId:c.id,pulse:{band:'learning',reason:'Waiting for verified chat access and a saved user turn.',suggestion:null,delivery:'Nothing will be sent.'}},session); return
+      send(uid,{type:'scene_pulse',chatId:c.id,pulse:{pace:c.state?.scenePulsePace ?? 'auto',queuedNote:null,lastAdded:null,band:'learning',reason:'Waiting for verified chat access and a saved user turn.',suggestion:null,delivery:'Nothing will be sent.'}},session); return
     }
-    if (message.type==='snooze_scene_pulse') (c.pulse ??= new PulseWindow()).pause()
-    if (message.type==='request_scene_nudge' && settings.autoInject && spindle.permissions.has('interceptor') && !(settings.cyoa.enabled && c.state?.cyoa.staged.length)) c.pulse?.request()
-    await warmPulse(c); publishPulse(c,message.type==='get_scene_pulse'?session:undefined); return
+    await warmPulse(c); publishPulse(c,session); return
   }
   if (message.type === 'get_state') {
     // A snapshot from the verified cache does not depend on another history RPC.
@@ -744,6 +768,15 @@ async function frontend(payload: unknown, uid: string, session?: string) {
       c.revision++; c.stagedVersion++; c.turns.clear(); c.lastInput = undefined; c.scans = 0; c.forced = false; c.full = false
       cancelScan(c,'superseded'); c.scanStatus=idleScan(c.id,(c.scanStatus.seq ?? 0)+1)
       await mutate(c,(_old,setGuard) => {setGuard(undefined); return emptyState(c.id)}); break
+    case 'set_writer_focus': {
+      if (message.chatId!==c.id) return
+      const selection=a.selection, focus=message.focus
+      await mutate(c,async old=>{
+        if ((await spindle.chats.getActive(uid))?.id!==c.id || a.active!==c.id || a.selection!==selection || a.settings!==settings || !settings.enabled || !settings.trackers.plots || !settings.plotCue || !spindle.permissions.has('chats') || !c.gate.armed) return old
+        if (focus!==null && !approvedTitle(old,focus)) throw Error('This title changed or contains private or unsupported text. No title was approved.')
+        return {...old,writerFocus:focus ? {id:focus.id,title:focus.title} : undefined}
+      }); break
+    }
     case 'stage_pick': {
       const title = text(obj(message.pick).title), cost = int(obj(message.pick).cost,0,1,3)
       if (!title || !cost || typeof message.add !== 'boolean') throw new Error('Invalid preparation.')
@@ -759,6 +792,7 @@ async function frontend(payload: unknown, uid: string, session?: string) {
       }); break
     }
     case 'record_major': {
+      if (message.chatId!==c.id) return // Never write a confirmed choice to a newly selected chat.
       const choice = text(message.choice), messageId = validId(message.messageId) ? message.messageId : undefined
       if (!choice) throw new Error('Enter a Crossroads choice first.')
       await mutate(c,state => {
@@ -772,7 +806,32 @@ async function frontend(payload: unknown, uid: string, session?: string) {
     default: throw new Error('Unknown Li-Tracker command.')
   }
 }
+// Capture the chat, row version and command order at receipt, before any RPC.
+// A slow active-chat check must not move a tap to another turn or undo a newer tap.
+async function pulseAction(message:Extract<FrontendMessage,{type:'set_scene_pulse_pace'|'snooze_scene_pulse'|'request_scene_nudge'|'get_scene_pulse'}>,uid:string) {
+  const a=accounts.get(uid), c=a?.chats.get(message.chatId), w=c?.pulse, settings=a?.settings
+  if (!a || !c || !settings || a.active!==c.id || !canObserve(c) || settings.scenePulseMode!=='nudge' || !w?.ready) return
+  if (message.type==='set_scene_pulse_pace' && !isPulsePace(message.pace)) return
+  const action=c.pulseAction=Symbol(), selection=a.selection, version=w.version
+  const current=()=>c.pulseAction===action && a.selection===selection && a.active===c.id && c.pulse===w && a.settings===settings && canObserve(c)
+  try {
+    await a.settingsWrites
+    if (!current() || (await spindle.chats.getActive(uid))?.id!==c.id || !current()) return
+    if (message.type==='set_scene_pulse_pace') {
+      await mutate(c,old=>current() && old.scenePulsePace!==message.pace ? {...old,scenePulsePace:message.pace} : old)
+      c.pulse?.setPace(c.state?.scenePulsePace ?? 'auto')
+    } else if (message.type==='snooze_scene_pulse') w.pause()
+    else if (w.version===version && settings.autoInject && spindle.permissions.has('interceptor') && !(settings.cyoa.enabled && c.state?.cyoa.staged.length)) w.request()
+  } finally {
+    if (c.pulseAction===action) { c.pulseAction=undefined; publishPulse(c) }
+  }
+}
 spindle.onFrontendMessage((payload,uid,session) => {
+  const command=payload as FrontendMessage | null
+  if (command?.type==='request_scene_nudge' || command?.type==='snooze_scene_pulse' || command?.type==='set_scene_pulse_pace') {
+    if (uid) void pulseAction(command,uid).catch(report)
+    return
+  }
   if(obj(payload).type==='sluushi'){if(uid) void sluushi.handle(payload,uid,session).catch(()=>{});return}
   void startup.then(() => frontend(payload,uid,session)).catch(e => {
     report(e)

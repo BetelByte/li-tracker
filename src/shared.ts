@@ -150,6 +150,8 @@ export interface ScanInfo {
 }
 
 export interface TrackerState {
+  /** Player preference. Never set by a scan. */
+  scenePulsePace?: ScenePulsePace
   version: typeof STATE_VERSION
   chatId: string
   /** epoch ms */
@@ -158,6 +160,8 @@ export interface TrackerState {
   messageCount: number
   /** User corrections apply only to this extension-owned chat record. Not model input. */
   corrections?: CorrectionRule[]
+  /** Approval applies only to this exact public title, not a row's details or future edits. */
+  writerFocus?: {id:string; title:string}
   scan: ScanInfo
   scene: Scene
   outfits: Outfit[]
@@ -265,6 +269,7 @@ export interface Settings {
 
   /** Select the tracker data supplied to the reply. Does not change the journal or scans. */
   promptOutput: 'full' | 'brief'
+  plotCue: boolean
   scenePulseMode: 'off' | 'observe' | 'nudge'
   /** Inject the state block with the interceptor even when the preset has no macro */
   autoInject: boolean
@@ -303,6 +308,7 @@ export const DEFAULT_SETTINGS: Settings = {
   spoilerGuard: true,
   cyoa: { enabled: false, style: 'single', count: 3, flavor: 'generic', major: true },
   promptOutput: 'full',
+  plotCue: true,
   scenePulseMode: 'off',
   autoInject: true,
   injectDepth: 0,
@@ -320,6 +326,7 @@ export const MACROS = {
   /** Selected reply output: full journal by default, or the writer brief */
   tracker: 'li_tracker',
   brief: 'li_brief',
+  plotCue: 'li_plot_cue',
   scene: 'li_scene',
   weather: 'li_weather',
   outfits: 'li_outfits',
@@ -387,7 +394,11 @@ export interface ScanPreviewMessage {
   truncated: boolean
 }
 
+export type ScenePulsePace = 'auto' | 'hold' | 'advance' | 'neutral'
 export interface ScenePulseView {
+  pace: ScenePulsePace
+  queuedNote: string | null
+  lastAdded: {note:string; userIndex:number} | null
   band: 'learning' | 'steady' | 'repeating'
   reason: string
   suggestion: string | null
@@ -395,6 +406,7 @@ export interface ScenePulseView {
 }
 
 export type FrontendMessage =
+  | { type:'set_scene_pulse_pace'; chatId:string; pace:ScenePulsePace }
   | { type:'get_scene_pulse' | 'snooze_scene_pulse' | 'request_scene_nudge'; chatId:string }
   | { type: 'scan_preview_watch'; chatId:string; jobId:string; watchId:string; open:boolean }
   | { type: 'get_state'; chatId?:string }
@@ -404,7 +416,8 @@ export type FrontendMessage =
   | { type: 'reset_state' }
   | CorrectionCommand
   | { type: 'stage_pick'; pick: StagedPick; add: boolean }
-  | { type: 'record_major'; choice: string; messageId?: string }
+  | { type: 'record_major'; chatId:string; choice: string; messageId?: string }
+  | { type:'set_writer_focus'; chatId:string; focus:{id:string;title:string}|null }
   | { type: 'list_options' }
 
 export type CorrectionResult = { type: 'correction_result'; chatId: string; requestId: string; error: string | null }
@@ -418,6 +431,8 @@ export type BackendMessage =
       state: TrackerState | null
       settings: Settings
       writerBrief: string
+      plotCue?: string
+      cueStatus?: string
       permissions: Record<string, boolean>
       hasUser: boolean
       waitingForFirstMessage?: boolean

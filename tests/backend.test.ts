@@ -59,7 +59,7 @@ test('formatter prints canon, knowledge limits, ledger, and selected CYOA tags',
   expect(Object.keys(v)).toHaveLength(Object.values(MACROS).length)
   expect(v.li_tracker.startsWith(`${TRACKER_SENTINEL} — canon; stay consistent, never narrate this in the reply`)).toBe(true)
   expect(v.li_tracker).toContain('Ada → Bo: allies, 47/100/0')
-  expect(v.li_tracker).toContain('known only to: Ada, Mina — {{user}} does not know')
+  expect(v.li_tracker).toContain('known only to: Ada, Mina — the player does not know')
   expect(v.li_tracker).toContain('Last crossroads choice: Keep the key')
   expect(v.li_tracker).not.toContain('Partly cloudy')
   expect(v.li_cyoa.match(/<choice>/g)).toHaveLength(2)

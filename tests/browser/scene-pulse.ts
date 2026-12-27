@@ -1,7 +1,7 @@
 // Exercise the real drawer and message handlers. The host is local and can delay a reply.
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { setup } from '../../src/frontend'
-import { DEFAULT_SETTINGS, emptyState, type BackendMessage, type FrontendMessage, type Settings } from '../../src/shared'
+import { DEFAULT_SETTINGS, emptyState, type BackendMessage, type FrontendMessage, type ScenePulseView, type Settings } from '../../src/shared'
 
 const root = document.createElement('div')
 root.style.cssText='width:100%;height:100vh'; document.body.append(root)
@@ -12,7 +12,7 @@ const noop=()=>{}, listeners=new Map<string,Set<(p?:unknown)=>void>>()
 let receive:(m:BackendMessage)=>void, activate:()=>void, drawerChanged:(s:ReturnType<typeof drawer>)=>void
 const drawer=()=>({open,tabId:'journal'})
 function state(){receive({type:'state',state:emptyState(chatId),writerBrief:'',settings,chatId,hasUser:true,permissions:{chats:true,chat_mutation:mutation}})}
-function publish(id:string,band:'steady'|'learning'|'repeating',reason:string,suggestion:string|null,delivery:string){receive({type:'scene_pulse',chatId:id,pulse:{band,reason,suggestion,delivery}})}
+function publish(id:string,band:'steady'|'learning'|'repeating',reason:string,suggestion:string|null,delivery:string,fields:Partial<ScenePulseView>={}){receive({type:'scene_pulse',chatId:id,pulse:{pace:'auto',queuedNote:null,lastAdded:null,band,reason,suggestion,delivery,...fields}})}
 const ctx={ui:{registerDrawerTab:()=>({root,tabId:'journal',onActivate:(fn:()=>void)=>{activate=fn;return noop},destroy:noop}),
   events:{getDrawerState:drawer,onDrawerChange:(fn:typeof drawerChanged)=>{drawerChanged=fn;return noop}}},
   events:{on:(name:string,fn:(p?:unknown)=>void)=>{const group=listeners.get(name)??new Set();group.add(fn);listeners.set(name,group);return noop}},
@@ -40,8 +40,17 @@ async function test(){
   open=false;drawerChanged(drawer());await tick();open=true;drawerChanged(drawer());activate();await tick();check(reads().length===2,'No request on reopen')
   await mode('Nudge');await new Promise(r=>setTimeout(r,400));check(settings.scenePulseMode==='nudge' && !content().includes(reason),'Mode change kept obsolete pulse')
   publish(chatId,'steady','New scene.',null,'Nudges on.');await tick()
+  const select=card()!.querySelector('select')!
+  check(select.value==='auto' && Array.from(select.options).map(o=>o.value).join(',')==='auto,hold,advance,neutral','Missing default or pace settings')
+  const note='Private scene direction (do not quote): Stay with the current moment.'
+  for(const pace of ['hold','advance','neutral'] as const){
+    select.value=pace;select.dispatchEvent(new Event('change',{bubbles:true}));await tick()
+    check(JSON.stringify(sent.at(-1))===JSON.stringify({type:'set_scene_pulse_pace',chatId,pace}) && !chatSends,'Wrong pace command')
+    publish(chatId,'steady','New scene.',null,'Nudges on.',{pace,queuedNote:pace==='hold'?note:null,lastAdded:pace==='neutral'?{note,userIndex:12}:null});await tick()
+    check(select.value===pace && content().includes('Queued note: '+note)===(pace==='hold') && content().includes('Last added to prompt (row 12): '+note)===(pace==='neutral'),'Incorrect pace or trace')
+  }
   const [button,nudge]=card()!.querySelectorAll('button')
-  check(button.textContent==='Keep this pace' && nudge.textContent==='Nudge next reply','Missing actions')
+  check(button.textContent==='Pause 3 sends' && nudge.textContent==='Direct next reply','Missing actions')
   const bounds=card()!.getBoundingClientRect()
   for(const el of [button,nudge]){
     const r=el.getBoundingClientRect();check(r.height>=44 && r.width>=44 && r.left>=bounds.left && r.right<=bounds.right && el.scrollWidth<=el.clientWidth,'Clipped mobile button: '+el.textContent)
@@ -54,10 +63,11 @@ async function test(){
   button.click();check(sent.filter(m=>m.type==='snooze_scene_pulse' && m.chatId==='alpha').length===1,'Wrong snooze command')
   publish(chatId,'steady','New scene.',null,'Paused for 3 more turns.');await tick();check(content().includes('Paused for 3 more turns.'),'Countdown missing')
   chatId='beta';button.click();check(sent.filter(m=>m.type==='snooze_scene_pulse').length===1,'Stale button sent snooze')
+  const beforePace=sent.length;select.dispatchEvent(new Event('change',{bubbles:true}));check(sent.length===beforePace,'Stale selector changed chat pace')
   nudge.click();check(sent.filter(m=>m.type==='request_scene_nudge').length===1,'Stale button sent nudge')
   listeners.get('CHAT_SWITCHED')!.forEach(fn=>fn());await tick();publish('alpha','steady','Late alpha',null,'Paused');await tick()
   check(reads().at(-1)==='beta' && !/New scene|Paused|Late alpha/.test(root.textContent!), 'Stale chat report')
-  publish('beta','learning','Not enough exchanges yet.',null,'Waiting.');await tick();check(content().includes('Learning'),'Missing current chat')
+  publish('beta','learning','Not enough exchanges yet.',null,'Waiting.');await tick();check(content().includes('Learning') && !content().includes(note) && card()!.querySelector('select')!.value==='auto','Cross-chat pace or trace')
   const revoke=(granted:boolean)=>listeners.get('PERMISSION_CHANGED')!.forEach(fn=>fn({permission:'chat_mutation',granted}))
   const betaNudge=card()!.querySelectorAll('button')[1]
   revoke(false);betaNudge.click();publish('beta','steady','Late observation',null,'Paused');await tick()

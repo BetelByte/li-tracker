@@ -1,7 +1,7 @@
 import { CYOA_TAGS, MACROS, type MacroName, type Settings, type TrackerState } from '../shared'
 
 import { storySections, scansEnabled } from './sections'
-import { writerBrief } from './brief'
+import { publicPlotCue, writerBrief } from './brief'
 import { visibleRevealLinks } from './correction-rules'
 
 export const TRACKER_SENTINEL = 'LI-TRACKER STATE'
@@ -46,7 +46,8 @@ export function macroValues(state: TrackerState | null, settings: Settings, hasI
   const t = settings.trackers, s = state
   out.li_on = '1'
   out.li_ready = s.scan.lastAt ? '1' : '0'
-  out.li_brief = writerBrief(s, settings)
+  out.li_plot_cue = publicPlotCue(s,settings)
+  out.li_brief = writerBrief(s, settings,out.li_plot_cue)
   if (settings.promptOutput === 'brief') {
     // Legacy compact presets call individual macros, including secrets and ledger.
     // Do not export the raw state or detail fields through this alternative path.
@@ -57,7 +58,7 @@ export function macroValues(state: TrackerState | null, settings: Settings, hasI
   if (t.weather && s.scene.weather) out.li_weather = section('Weather', [s.scene.weather])
   if (t.outfits) out.li_outfits = section('Outfits', s.outfits.map(o => `${o.character}${o.look ? ` (${o.look})` : ''}: ${o.description}`))
   if (t.relationships) out.li_relationships = section('Relationships (bond/trust/arousal)', s.relationships.map(r => `${r.from} → ${r.to}: ${r.stage || 'unspecified'}, ${r.bond}/${r.trust}/${r.arousal}, mood: ${r.mood || 'unknown'}, tension: ${r.tension}${r.note ? ` — ${r.note}` : ''}`))
-  if (t.secrets) out.li_secrets = section('Secrets', s.secrets.map(p => `${p.holder} — ${p.topic}: ${p.revealed ? 'revealed' : `known only to: ${p.knows.join(', ') || p.holder} — {{user}} does not know`}${p.detail ? `; ${p.detail}` : ''}`))
+  if (t.secrets) out.li_secrets = section('Secrets', s.secrets.map(p => `${p.holder} — ${p.topic}: ${p.revealed ? 'revealed' : `known only to: ${p.knows.join(', ') || p.holder} — the player does not know`}${p.detail ? `; ${p.detail}` : ''}`))
   const stats = (items: TrackerState['stats']) => items.map(p => `${p.label}: ${p.value}${p.max !== undefined ? ` / ${p.max}` : ''}`)
   if (t.stats) out.li_stats = section('Character stats', stats(s.stats))
   if (t.personaStats) out.li_persona = section('Persona stats', stats(s.personaStats))
@@ -73,7 +74,7 @@ export function macroValues(state: TrackerState | null, settings: Settings, hasI
   ])
   if (!scansEnabled(settings)) return out
   out.li_tracker = [`${TRACKER_SENTINEL} — canon; stay consistent, never narrate this in the reply`, ...[
-    out.li_scene,out.li_weather,out.li_outfits,out.li_relationships,out.li_secrets,out.li_stats,out.li_persona,out.li_npcs,out.li_plots,out.li_motives,out.li_ledger,
+    out.li_scene,out.li_weather,out.li_outfits,out.li_relationships,out.li_secrets,out.li_stats,out.li_persona,out.li_npcs,out.li_plots,out.li_motives,out.li_ledger,out.li_plot_cue,
   ].filter(Boolean)].join('\n\n')
   out.li_state_json = JSON.stringify({version:s.version,chatId:s.chatId,updatedAt:s.updatedAt,messageCount:s.messageCount,
     scan:{...s.scan,error:null},...storySections(s,t),

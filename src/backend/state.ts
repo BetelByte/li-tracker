@@ -25,7 +25,7 @@ export function settingsPatch(old: Settings, patch: unknown): Settings {
     fullRescanEvery: int(p.fullRescanEvery, old.fullRescanEvery, 0, 1000), scanOnEdit: bool(p.scanOnEdit, old.scanOnEdit),
     scanTimeoutSeconds: int(p.scanTimeoutSeconds, old.scanTimeoutSeconds, SCAN_TIMEOUT_SECONDS.min, SCAN_TIMEOUT_SECONDS.max),
     tokenBudget: int(p.tokenBudget, old.tokenBudget, 256, 100000), trackers, spoilerGuard: bool(p.spoilerGuard, old.spoilerGuard),
-    promptOutput: one(p.promptOutput, old.promptOutput, ['full','brief']),
+    plotCue: bool(p.plotCue, old.plotCue), promptOutput: one(p.promptOutput, old.promptOutput, ['full','brief']),
     scenePulseMode: one(p.scenePulseMode, old.scenePulseMode, ['off','observe','nudge']),
     autoInject: bool(p.autoInject, old.autoInject), injectDepth: int(p.injectDepth, old.injectDepth, 0, 1000), weatherWidget: bool(p.weatherWidget, old.weatherWidget),
     cyoa: { enabled: bool(c.enabled, old.cyoa.enabled), major: bool(c.major, old.cyoa.major), style: one(c.style, old.cyoa.style, ['single','multi']), count: int(c.count, old.cyoa.count, 2, 4), flavor: one(c.flavor, old.cyoa.flavor, ['generic','rpg','dating','vn']) },
@@ -125,7 +125,8 @@ export function loadState(chatId: string, raw: unknown): TrackerState {
   const out = mergeState(emptyState(chatId), raw, DEFAULT_SETTINGS, 'stored')
   const o = obj(raw), s = obj(o.scan), counter = (v: unknown) => int(v, 0, 0, Number.MAX_SAFE_INTEGER)
   const rules = o.chatId === chatId ? loadRules(o.corrections,out) : []
-  return { ...out, ...(rules.length && {corrections:rules}), updatedAt: counter(o.updatedAt), messageCount: counter(o.messageCount), scan: {
+  const focus=obj(o.writerFocus), row=o.chatId===chatId && out.plots.find(p=>p.revealed && p.id===focus.id && p.title===focus.title)
+  return { ...out, ...(row && {writerFocus:{id:row.id,title:row.title}}), ...(rules.length && {corrections:rules}), updatedAt: counter(o.updatedAt), messageCount: counter(o.messageCount), scan: {
     lastAt: counter(s.lastAt), durationMs: counter(s.durationMs), model: text(s.model), error: text(s.error) || null, full: bool(s.full, false), messages: counter(s.messages),
   } }
 }

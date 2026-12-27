@@ -19,7 +19,8 @@ export function storySections(s: TrackerState, t: Settings['trackers']) {
 /** The drawer contract requires complete objects; fill paused fields with empty values, not stored facts. */
 export function drawerState(s: TrackerState, settings: Settings): TrackerState {
   const blank = emptyState(s.chatId), visible = storySections(s,settings.trackers)
-  return {...blank,...visible,updatedAt:s.updatedAt,messageCount:s.messageCount,scan:s.scan,
+  const focus=s.writerFocus
+  return {...blank,...visible,...(settings.enabled && settings.trackers.plots && focus && s.plots.some(p=>p.revealed && p.id===focus.id && p.title===focus.title) && {writerFocus:focus}),updatedAt:s.updatedAt,messageCount:s.messageCount,scan:s.scan,
     ...(s.corrections && {corrections:s.corrections.filter(r=>settings.enabled && settings.trackers[r.section])}),
     scene:{...blank.scene,...visible.scene},ledger:{...blank.ledger,...visible.ledger},
     cyoa:{staged:settings.cyoa.enabled ? s.cyoa.staged : [],lastMajor:settings.trackers.ledger ? s.cyoa.lastMajor : null}}
