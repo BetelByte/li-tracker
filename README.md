@@ -87,7 +87,9 @@ Configure a text connection and its model in Lumiverse. In **Li-Tracker → Sett
 
 **Settings → Scanning → Model response timeout (seconds)** sets a deadline, not a delay. Choose a whole number from **15 to 900** (default **90**). This is elapsed time per model request, including the full stream. Tokens do not restart the timer. The whole scan, from reading the chat through saving the journal, has twice that time (**180 seconds** by default), shared across all batches. For example, `300` allows 5 minutes per request and 10 minutes for the whole scan. A host or provider limit can end the request sooner.
 
-Changing the limit applies to the next scan or manual retry. It does not restart a scan, send a request, or change RP or image time limits.
+Changing the limit applies to the next scan or manual retry. It does not restart a scan, send a request, or change RP or image time limits. A separate 15-second limit applies to each host token count. A token-count timeout stops the scan before it sends that batch to the model.
+
+If a scan stalls, select **Stop scan** in the journal header. This stops local work for this chat and drops its queued scan inputs. It does not erase the journal or undo a save already sent to storage. The provider can still finish and bill an accepted request. Select **Retry scan** to start a new job with the same scope. There is no automatic retry. After 15 seconds with no progress, the open journal checks the backend snapshot. This check does not call the model.
 
 ### Sluushi’s tracker model picks
 

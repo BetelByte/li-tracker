@@ -4,6 +4,7 @@ import { scansEnabled, storySections } from './sections'
 import { extractJson, mergeState, obj, text } from './state'
 
 import { savedIdentity, savedUserTurn, storyRole } from './turn-gate'
+import { waitForScan } from './scan-job'
 
 export interface Turn { id: string; role: 'assistant' | 'user' | 'system'; content: string; swipe_id?: number; index_in_chat?: number; personaId?: string; speaker?:string }
 const lean = { light: true, includeExtra: true, ownMetadataOnly:true } as const
@@ -184,9 +185,13 @@ export async function queryState(api: SpindleAPI, settings: Settings, userId: st
     if (cached !== undefined) return cached
     let total = Math.ceil(content.length / 4)
     if (tokenizer) {
-      try { total = (await api.tokens.countMessages([{role:'user',content}], { model: model || undefined, userId })).total_tokens }
-      catch { tokenizer = false }
-      finally { check() } // Do not treat cancellation as tokenizer fallback.
+      // v1.3.0 has no signal on the token-count RPC. Bound the local wait
+      // independently of the model limit; a stalled count must not dispatch a paid request.
+      const limit=new AbortController(), signal=options.signal ? AbortSignal.any([options.signal,limit.signal]) : limit.signal
+      const timer=setTimeout(()=>limit.abort(new DOMException('The host did not return a token count within 15 seconds. No model request was sent for this batch.','TimeoutError')),15_000)
+      try { total = (await waitForScan(signal,api.tokens.countMessages([{role:'user',content}], { model: model || undefined, userId }))).total_tokens }
+      catch { signal.throwIfAborted(); tokenizer = false }
+      finally { clearTimeout(timer); check() } // Do not treat cancellation as tokenizer fallback.
       counts.set(content,total)
     }
     return total

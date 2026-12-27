@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as work:
     page.write_text(fixture)
     run = subprocess.run([browser, '--headless', '--disable-gpu', '--disable-dev-shm-usage',
                           '--disable-background-networking', '--no-first-run', '--user-data-dir=' + str(tmp / 'profile'),
-                          '--dump-dom', '--virtual-time-budget=12000', page.as_uri()], capture_output=True, text=True, timeout=60)
+                          '--dump-dom', '--virtual-time-budget=32000', page.as_uri()], capture_output=True, text=True, timeout=60)
     result = re.search(r'<output>(.*?)</output>', run.stdout, re.S)
     status = html.unescape(result[1]) if result else 'No result'
     if run.returncode or not status.startswith('PASS:'):

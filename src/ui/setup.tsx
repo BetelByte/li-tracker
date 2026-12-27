@@ -55,6 +55,10 @@ export function setup(ctx: SpindleFrontendContext) {
     if (msg.type === 'get_scene_pulse' || msg.type === 'snooze_scene_pulse' || msg.type === 'request_scene_nudge') {
       if (!pulseAvailable() || msg.chatId !== model.chatId || (msg.type !== 'get_scene_pulse' && confirmedPulseMode !== 'nudge')) return false
     }
+    if (msg.type === 'get_state' && msg.chatId !== undefined) {
+      const drawer = ctx.ui.events?.getDrawerState?.()
+      if (msg.chatId!==model.chatId || msg.chatId!==ctx.getActiveChat().chatId || chatsRevoked || !model.hasUser || (drawer && (!drawer.open || drawer.tabId!==tab.tabId))) return false
+    }
     if (msg.type === 'get_state' && model.scanPending) checkingScan = true
     if (msg.type === 'correct_record') {
       if (msg.chatId !== model.chatId || msg.chatId !== ctx.getActiveChat().chatId) return false
@@ -149,8 +153,11 @@ export function setup(ctx: SpindleFrontendContext) {
       else flushSave()
       if (!send(msg)) clearScanCommand()
       else if (model.scanPending) ackTimer = setTimeout(()=>{
-        model.scanNote = 'Waiting for confirmation.'; send({type:'get_state'}); queueRender()
-      },5000) // One local state read, never a provider request or a scan retry.
+        model.scanNote = 'Waiting for confirmation.'; send({type:'get_state',chatId:chat}); queueRender()
+        if (model.scanPending) ackTimer=setTimeout(()=>{
+          clearScanCommand(); model.scanNote='No confirmation from the tracker. Check status before trying again.'; queueRender()
+        },5000)
+      },5000) // Never infer that Stop succeeded or repeat a provider request.
       queueRender(); return
     }
     if (model.scanPending || (msg.type === 'rescan' && model.scan?.running)) return

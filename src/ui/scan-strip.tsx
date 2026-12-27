@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import type { ScanStatus } from '../shared'
 import type { PreviewControl, PreviewView } from './scan-preview'
 import { canRetry, canStop, type ScanIntent } from './scan-status'
@@ -13,6 +13,15 @@ export function ScanStrip({scan, preview, previewAllowed, controlPreview, pendin
   preview?:PreviewView; previewAllowed?:boolean; controlPreview?:PreviewControl; scan:ScanStatus; pending?:ScanIntent; ready:boolean; note?:string; act:(action:ScanIntent, scan:ScanStatus)=>void; refresh:()=>void
 }) {
   const [now, tick] = useState(Date.now)
+  const readStatus = useRef(refresh)
+  readStatus.current = refresh
+  // A dropped terminal event does not advance seq. Read the cached snapshot
+  // after 15 s without progress. Never infer a timeout or retry a model call here.
+  useEffect(()=>{
+    if (!scan.running) return
+    const timer=setInterval(()=>{if (!document.hidden) readStatus.current()},15_000)
+    return ()=>clearInterval(timer)
+  },[scan.chatId,scan.jobId,scan.runtimeId,scan.seq,scan.running])
   useEffect(()=>{
     if (!scan.running) return
     tick(Date.now()); const timer = setInterval(()=>tick(Date.now()),1000)
@@ -31,7 +40,8 @@ export function ScanStrip({scan, preview, previewAllowed, controlPreview, pendin
     <div class="lit-scan-copy"><strong role="status">{status}</strong>
       {scan.running && <small>{scan.full===undefined ? '' : scan.full ? 'Full scan · ' : 'Recent scan · '}{scan.batch ? `Batch ${scan.batch} · ` : ''}{scan.startedAt ? `${elapsed} elapsed` : 'In progress'}</small>}
       {scan.running && scan.modelRoute && <small>{routes[scan.modelRoute]}</small>}
-      {!scan.running && retry && <small>{scan.outcome==='timeout' || scan.outcome==='stopped' ? 'A sent request may still finish. ' : ''}No automatic retry.</small>}
+      {(stop || retry) && scan.modelRoute && <small>The provider can bill an accepted request even if you stop it.</small>}
+      {!scan.running && retry && <small>{scan.outcome==='timeout' || scan.outcome==='stopped' ? 'The provider can still finish and bill an accepted request. ' : ''}No automatic retry.</small>}
     </div>
     {(stop || retry || pending) && <button type="button" class="lit-btn lit-scan-action" disabled={!!pending || (!stop && !ready)} onClick={()=>act(stop?'stop':'retry',scan)}>{pending==='stop' ? 'Stopping…' : pending==='retry' ? 'Retrying…' : stop ? 'Stop scan' : 'Retry scan'}</button>}
     {(note || (scan.running && seconds >= 30)) && <div class="lit-scan-help">{note || 'Still waiting for a scan update?'} <button type="button" onClick={refresh}>Check status</button></div>}

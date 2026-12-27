@@ -439,7 +439,7 @@ export interface ScenePulseView {
 export type FrontendMessage =
   | { type:'get_scene_pulse' | 'snooze_scene_pulse' | 'request_scene_nudge'; chatId:string }
   | { type: 'scan_preview_watch'; chatId:string; jobId:string; watchId:string; open:boolean }
-  | { type: 'get_state' }
+  | { type: 'get_state'; chatId?:string }
   | { type: 'save_settings'; settings: Partial<Settings> }
   | { type: 'rescan'; chatId?: string; full?: boolean; retryJobId?: string }
   | { type: 'stop_scan'; chatId: string; jobId: string }

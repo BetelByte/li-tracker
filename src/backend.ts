@@ -694,6 +694,12 @@ async function frontend(payload: unknown, uid: string, session?: string) {
     if (c && message.chatId===c.id && c.job?.id===message.jobId && validId(message.jobId) && c.scanStatus.phase!=='saving') cancelScan(c,'stopped')
     publish(a,session); return
   }
+  if (message.type==='get_state' && message.chatId !== undefined) {
+    // Recovery reads must not wait behind settings writes, history, or provider RPCs.
+    // A cold runtime falls through to the normal ownership-checked snapshot path.
+    if (!validId(message.chatId) || (a.active!==undefined && a.active!==message.chatId)) return
+    if (a.active===message.chatId && a.chats.get(message.chatId)?.state) { publish(a,session); return }
+  }
   // A manual command can immediately follow a settings save from the same drawer.
   await a.settingsWrites
   const settings=a.settings

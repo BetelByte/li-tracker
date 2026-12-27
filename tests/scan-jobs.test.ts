@@ -58,9 +58,9 @@ function fakeHost() {
     u===uid && m.type==='scan_status' && m.status.chatId===id ? [m.status] : [])
   const latest = (id=chat, uid=owner) => statuses(id,uid).at(-1)
   let session = 0
-  async function snapshot(uid=owner) {
+  async function snapshot(uid=owner, chatId?:string) {
     const token = `panel-${++session}`
-    input({type:'get_state'},uid,token)
+    input({type:'get_state',chatId},uid,token)
     const read = ()=>out.find(entry=>entry.uid===uid && entry.session===token && entry.message.type==='state')?.message
     await until(()=>!!read(),'get_state reply')
     return read() as Extract<BackendMessage,{type:'state'}>
@@ -273,6 +273,29 @@ scenario('an unresolved model call times out within 90 seconds without replay',a
   expect(h.requests[0].signal.aborted).toBe(true)
   await tick(181_000)
   expect(h.requests).toHaveLength(1); expect(h.saves()).toEqual([])
+})
+
+scenario('a stalled tokenizer stops before dispatch; retry ignores its late count',async h=>{
+  const block=Promise.withResolvers<{total_tokens:number}>(); let counts=0
+  Object.assign(h.api,{tokens:{countMessages:()=>++counts===1 ? block.promise : Promise.resolve({total_tokens:12})}})
+  h.manual(); await until(()=>counts===1,'token count'); const job=await h.phase('preparing')
+  await tick(14_999); expect(h.requests).toHaveLength(0); expect(h.latest()).toEqual(job)
+  await tick(1); expect(h.latest()).toMatchObject({jobId:job.jobId,phase:'idle',outcome:'timeout'})
+  expect(h.latest()?.lastError).toContain('token count'); expect(h.saves()).toHaveLength(0)
+  h.retry(job); await until(()=>h.requests.length===1,'explicit retry after token count')
+  h.requests[0].reply('retry'); await until(()=>h.latest()?.outcome==='completed','retry commit')
+  const terminal=h.latest(); block.resolve({total_tokens:50}); await tick(200_000)
+  expect(h.latest()).toEqual(terminal); expect(h.saved()?.scene.location).toBe('retry'); expect(h.saves()).toHaveLength(1); expect(h.requests).toHaveLength(1)
+})
+
+scenario('recovery reads the verified snapshot even when the settings write queue is blocked',async h=>{
+  h.manual(); const running=await h.phase('querying')
+  const save=h.api.userStorage.setJson, block=Promise.withResolvers<void>(); let waiting=false
+  h.api.userStorage.setJson=async(...args)=>{if(args[0]==='settings.json') {waiting=true;await block.promise}; return save(...args)}
+  h.command({type:'save_settings',settings:{scanTimeoutSeconds:80}}); await until(()=>waiting,'settings write')
+  h.stop(running); await until(()=>h.latest()?.outcome==='stopped','stop while settings write waits')
+  expect((await h.snapshot(owner,chat)).scanStatus).toEqual(h.latest()); expect(h.requests).toHaveLength(1)
+  block.resolve(); await tick()
 })
 
 scenario('the total deadline releases a job blocked before the model call',async h=>{

@@ -8,13 +8,16 @@ window.addEventListener('error', e => report(e.message));
 window.addEventListener('unhandledrejection', e => report(e.reason));
 const commands = [], replies = [], calls = [], writes = [], records = new Map();
 const noop = () => {}, subscribe = () => noop;
-let backend, frontend;
+let backend, frontend, dropAfterQuery=false, staleQuery;
 const rows = ['user', 'assistant', 'user', 'assistant'].map((role, i) => ({id:'row-'+i, chat_id:chat, index_in_chat:i, role,
   is_user:role==='user', name:role==='user' ? 'Player' : 'Guide', content:'Synthetic line '+i, swipe_id:0, extra:{}}));
 window.spindle = {
   onFrontendMessage: fn => { backend = fn }, sendToFrontend: (m, uid, opts) => {
     if (uid !== owner || (opts && opts.frontendSessionId !== session)) throw Error('Wrong recipient');
-    const msg = structuredClone(m); replies.push(msg); queueMicrotask(() => frontend(msg));
+    const msg = structuredClone(m); replies.push(msg);
+    // Lose all progress and the journal update after the fast retry answer.
+    if (dropAfterQuery && (msg.type==='scan_status' || msg.type==='state')) return;
+    queueMicrotask(() => frontend(msg));
   },
   permissions:{has:k=>['chats','chat_mutation','generation'].includes(k),onChanged:noop},
   on:subscribe, registerMacro:noop, log:{info:noop,warn:console.warn},
@@ -31,7 +34,9 @@ const frontendContext = {
   ui:{registerDrawerTab:()=>({root:document.querySelector('#drawer'),onActivate:subscribe,destroy:noop})},
   events:{on:subscribe}, dom:{addStyle:()=>noop}, messages:{}, getActiveChat:()=>({chatId:chat}),
   onBackendMessage:fn=>{frontend=fn; return noop},sendToBackend:m=>{
-    const msg=structuredClone(m); commands.push(msg); queueMicrotask(()=>backend(msg,owner,session));
+    const msg=structuredClone(m); commands.push(msg);
+    if (msg.type==='get_state' && msg.chatId===chat) dropAfterQuery=false;
+    queueMicrotask(()=>backend(msg,owner,session));
   },
 };
 </script>
@@ -64,9 +69,14 @@ async function check() {
   await click('Retry scan');
   await wait(()=>calls.length===2 && visible()==='Waiting for model','retry query');
   const retry=status(); assert(retry.jobId && retry.jobId!==first.jobId && retry.full===false,'Wrong retry scope or job');
-  calls[1].release('Retry location');
+  staleQuery=structuredClone(retry); dropAfterQuery=true; calls[1].release('Retry location');
   await wait(()=>status()?.outcome==='completed','retry completion');
   const done=status(); assert(done.jobId===retry.jobId,'Wrong completed job');
+  assert(visible()==='Waiting for model','Lost terminal event did not leave the stale badge');
+  await delay(16_000);
+  assert(commands.some(m=>m.type==='get_state' && m.chatId===chat) && !visible(),'Cached snapshot did not clear the stale badge');
+  frontend({type:'scan_status',status:staleQuery}); await delay(5);
+  assert(!visible(),'Delayed querying event restored the stale badge');
   await click('Overview');
   const journal = () => document.querySelector('.lit-body')?.textContent || '';
   await wait(()=>journal().includes('Retry location'),'saved result in journal');
@@ -88,7 +98,7 @@ async function check() {
   calls[3].release('Full location');
   await wait(()=>status()?.outcome==='completed' && records.get(path).scene.location==='Full location','full commit');
   assert(calls.length===4 && writes.filter(p=>p===path).length===2,'Full scan request or save count');
-  dispose(); result.textContent='PASS: recent scan 1 batch, full scan 2 batches, Stop and Retry keep their scope, no late or intermediate save';
+  dispose(); result.textContent='PASS: lost completion recovered without retry; recent scan 1 batch, full scan 2 batches; Stop and Retry keep their scope, no late or intermediate save';
 }
 check().catch(report);
 </script>
