@@ -1,14 +1,14 @@
-# Li-Tracker 0.3.1
+# Li-Tracker
 
 Li-Tracker is a Spindle extension for Lumiverse. It tracks the scene, outfits, relationships, secrets, stats, NPCs, plots, motives, and choices. Open the Li-Tracker drawer to view the state, or use `{{li_tracker}}` and other `{{li_*}}` macros in a preset.
 
 This release contains only the extension. It does not include a preset file.
 
-**0.3.1 fix:** Scene chips and inline choices now wrap below the reply instead of squeezing its text into a narrow column on phones.
+Check **Li-Tracker → Settings → Preferences** for the installed build label.
 
 ## Install in Lumiverse
 
-1. Sign in to Lumiverse as the instance owner. Open **Spindle → Install from Source** and enter `https://github.com/BetelByte/li-tracker`. Select `main`. Use the repository URL, not a release ZIP URL.
+1. Sign in to Lumiverse as the instance owner. Open **Spindle → Install from Source** and enter `https://github.com/BetelByte/li-tracker`. Select `main` for stable releases or `staging` for staging builds. Use the repository URL, not a release ZIP URL.
 2. Review the listed permissions. For tracking, grant `chats` and `chat_mutation` (the host requires the latter to read messages). Grant `ui_panels` for the floating widget and `interceptor` for auto-injection. Grant `generation` for side scans, and `characters` or `personas` to include the respective card context.
 3. **Before enabling Li-Tracker**, decide whether to allow extra model calls. The default is **Both**, with **Enable tracking** on. To avoid side-model calls during setup, leave `generation` off until you select a scan mode and connection in **Li-Tracker → Settings**. Enable the extension in Spindle and open its drawer tab.
 4. Use a disposable chat to check setup. Trigger a scan with a new reply or **Rescan recent messages**. Check the scan status and scene data. For Harvest, use a reply with a supported tag. If you enable prompt injection, check **Prompt Breakdown** for the tracker block.
@@ -126,6 +126,10 @@ Some providers buffer the response. You may see no text until the batch ends. **
 Li-Tracker no longer has Image Studio, Gallery, or inline illustrations. It does not enhance image prompts, resume old image jobs, or send old prompts, references, or images to ImgGen. Your host ImgGen settings do not change. Native image attachments remain in their chat; an image-only result does not replace the latest story reply’s choice card.
 
 **Earlier results:** The update does not delete or move host image files, server gallery records, or browser-only result links. If you have an existing result link, you can still use it on the original instance while the host retains the file. On Lumiverse 1.3.0, anyone with that link can view the image; keep private links private. If you relied on the old Gallery, bookmark the links you need before updating. There is no automatic import into ImgGen and no replacement viewer for extension-only entries. Browser-only links stay on the original browser and device.
+
+## Build numbers for maintainers
+
+Use the same SemVer in `package.json` and `spindle.json`. For staging, use the target stable version plus `-staging.N`. Settings shows `0.<release>.<bugfix>.<N>`; for example, `0.4.1-staging.1` appears as `0.4.1.1 (staging)`. Increment `N` for each published staging build, not for each commit. Start at `1` for each new target. For stable releases, use only the first 3 numbers.
 
 ## Rebuild and verify
 

@@ -3,6 +3,8 @@ import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { useLayoutEffect, useRef } from 'preact/hooks'
 import type { FrontendMessage, OptionsPayload, Settings, TrackerToggles } from '../shared'
 import { SCAN_TIMEOUT_SECONDS } from '../shared'
+import { version } from '../../spindle.json'
+import { versionLabel } from './version-label'
 import { NumberField, Range, Section, Seg, Select, Text, Toggle } from './primitives'
 
 export type Save = (patch: Partial<Settings>) => void
@@ -32,6 +34,7 @@ function Model({ctx, s, save}: {ctx: SpindleFrontendContext; s: Settings; save: 
 export function SettingsView({ ctx, s, brief, options, save, action, canScan, canReset, saving }: {ctx: SpindleFrontendContext; s: Settings; brief: string; options?: OptionsPayload; save: Save; action: (message: FrontendMessage) => void; canScan: boolean; canReset: boolean; saving: string}) {
   const cyoa = (p: Partial<Settings['cyoa']>) => save({cyoa:{...s.cyoa,...p}})
   return <><div class="lit-row between"><h2 class="lit-section-title lit-grow">Preferences</h2><span class={`lit-save-pill ${saving === 'Saved' ? 'saved' : 'saving'}`} role="status">{saving}</span></div>
+    <p class="lit-hint">Li-Tracker {versionLabel(version)}</p>
     <Section title="Scanning" glyph="⌖"><Toggle label="Enable tracking" value={s.enabled} set={enabled => save({enabled})} /><Select label="Scan connection" value={s.connectionId ?? ''} set={v => save({connectionId:v || null,model:''})} options={ [['','Active connection'], ...(options?.connections ?? []).map(c => [c.id,c.label] as [string,string])] } /><Model ctx={ctx} s={s} save={save} />
       <NumberField label="Model response timeout (seconds)" min={SCAN_TIMEOUT_SECONDS.min} max={SCAN_TIMEOUT_SECONDS.max} value={s.scanTimeoutSeconds} set={scanTimeoutSeconds => save({scanTimeoutSeconds})} />
       <p class="lit-hint">{SCAN_TIMEOUT_SECONDS.min}–{SCAN_TIMEOUT_SECONDS.max} seconds; default {SCAN_TIMEOUT_SECONDS.default}. Each tracker request has this much time to finish. Streamed tokens do not restart the timer. The whole scan has twice this limit. Changes apply to the next scan or retry, not RP replies. The host or provider can stop a request sooner.</p>
