@@ -1,8 +1,8 @@
 /* Extension-owned nodes inside Spindle's composer-safe chat_bottom_dock. */
-.lit-compass-slot, .lit-choices-slot { position:absolute; inset-inline:0; bottom:8px; height:0; pointer-events:none; }
-.lit-compass-slot { padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-.lit-compass-slot .lit-compass { position:absolute; top:0; left:0; touch-action:none; user-select:none; -webkit-user-select:none; cursor:grab; }
-.lit-compass-slot .lit-compass:active { cursor:grabbing; }
+.lit-compass-slot, .lit-sluushi-slot, .lit-choices-slot { position:absolute; inset-inline:0; bottom:8px; height:0; pointer-events:none; }
+.lit-compass-slot, .lit-sluushi-slot { padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.lit-compass-slot .lit-compass, .lit-sluushi-slot .lit-sluushi-launcher { position:absolute; top:0; left:0; touch-action:none; user-select:none; -webkit-user-select:none; cursor:grab; }
+.lit-compass-slot .lit-compass:active, .lit-sluushi-slot .lit-sluushi-launcher:active { cursor:grabbing; }
 .lit-choices-slot { z-index:1; inset-inline:max(0px, env(safe-area-inset-left)) max(0px, env(safe-area-inset-right)); }
 .lit-choices-widget { width:max-content; max-width:100%; position:absolute; right:0; bottom:0; display:flex; flex-direction:column-reverse; gap:5px; align-items:flex-end; pointer-events:none; }
 .lit-compass-slot[data-near-choices] + .lit-choices-slot .lit-choices-widget { left:0; right:auto; align-items:flex-start; }

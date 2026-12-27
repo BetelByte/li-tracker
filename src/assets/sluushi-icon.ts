@@ -1,3 +1,6 @@
-// Embed the supplied square artwork. The host loads only the frontend JS bundle.
-import webp from './sluushi.webp' with { type: 'base64' }
-export default `data:image/webp;base64,${webp}`
+// Import complete PNG data URLs. These work from both HTTP and blob modules,
+// without another asset route or a WebP decoder.
+import portrait from './sluushi.png' with { type: 'dataurl' }
+import tabIcon from './sluushi-tab.png' with { type: 'dataurl' }
+
+export { portrait as default, tabIcon }

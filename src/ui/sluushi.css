@@ -1,16 +1,18 @@
 /* The host owns the chat dock. Only the square button receives pointer events. */
-.lit-sluushi-slot { position:absolute; bottom:8px; inset-inline:max(0px,env(safe-area-inset-left)) max(0px,env(safe-area-inset-right)); height:0; pointer-events:none; }
-.lit-sluushi-launcher { position:absolute; inset-inline-start:54px; bottom:0; display:grid; place-items:center; box-sizing:border-box; width:46px; height:46px; padding:2px; border:1px solid #eca7cc; border-radius:9px; background:#292537; box-shadow:0 2px 8px #0005; cursor:pointer; pointer-events:auto; touch-action:manipulation; }
-.lit-sluushi-launcher img { display:block; width:100%; height:100%; object-fit:contain; border-radius:6px; }
+.lit-sluushi-launcher { display:grid; place-items:center; box-sizing:border-box; width:46px; height:46px; padding:2px; border:1px solid #eca7cc; border-radius:9px; background:#292537; box-shadow:0 2px 8px #0005; pointer-events:auto; }
+.lit-sluushi-portrait { display:inline-grid; place-items:center; flex:none; width:100%; height:100%; border-radius:6px; overflow:hidden; background:#292537; color:#f6c8e4; font-weight:700; pointer-events:none; }
+.lit-sluushi-portrait img { display:block; width:100%; height:100%; object-fit:contain; }
+.lit-sluushi-portrait img[hidden], .lit-sluushi-portrait > span { display:none; }
+.lit-sluushi-portrait:has(img[hidden]) > span { display:block; }
 .lit-sluushi-launcher:focus-visible { outline:3px solid var(--lumiverse-text,#fff); outline-offset:2px; }
 /* Keep the full choices tray usable even when it occupies the entire dock width. */
 .lit-choices-slot:has(.lit-choices-widget[data-open]) + .lit-sluushi-slot { visibility:hidden; }
-.lit-compass-slot[data-near-choices] ~ .lit-sluushi-slot .lit-sluushi-launcher { inset-inline-start:auto; inset-inline-end:54px; }
 .lit-sluushi-root { height:100%; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; }
 .lit-sluushi { box-sizing:border-box; display:grid; align-content:start; gap:12px; width:100%; max-width:48rem; margin-inline:auto; padding:12px 12px max(20px,env(safe-area-inset-bottom)); overflow-wrap:anywhere; }
 .lit-sluushi > *, .lit-sluushi-card > * { min-width:0; }
 .lit-sluushi-header { display:flex; align-items:center; gap:12px; }
-.lit-sluushi-header img { flex:none; border-radius:8px; background:var(--lit-surface); }
+.lit-sluushi-header .lit-sluushi-portrait { width:48px; height:48px; border-radius:8px; }
+.lit-sluushi-line .lit-sluushi-portrait { width:24px; height:24px; margin-inline-end:6px; vertical-align:middle; }
 .lit-sluushi h1 { font-size:1.3rem; }
 .lit-sluushi h2 { font-size:1rem; }
 .lit-sluushi-card { display:grid; gap:8px; padding:12px; border:1px solid var(--lit-border); border-radius:12px; background:var(--lit-surface); }

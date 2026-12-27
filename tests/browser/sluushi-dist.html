@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' blob:; connect-src 'self'; style-src 'unsafe-inline'; img-src data: blob:">
+<style>
+  body { margin:0 }
+  [data-component=ChatView] { position:fixed; inset:40px 0 0; display:flex; flex-direction:column; justify-content:flex-end }
+  #dock { position:relative }
+  #composer { box-sizing:border-box; width:100%; height:64px; resize:none }
+  #panel { position:fixed; inset:36px 0 0; background:white; overflow:auto }
+  #tabs img { width:32px; height:32px }
+  [hidden] { display:none !important }
+</style>
+<nav id="tabs" aria-label="Drawer tabs"></nav>
+<div data-component="ChatView"><div id="dock"></div><textarea id="composer" data-component="InputArea" aria-label="Chat composer">Keep this draft</textarea></div>
+<div id="panel" hidden></div>
+<script type="module">
+// The host supplies only placement, registration, events and synthetic state.
+// Fetch only the distribution JS. Do not repair asset URLs or serve sidecar files.
+const q = s => document.querySelector(s), noop = () => {}, subscribe = () => noop
+const errors = []
+window.addEventListener('error', e => errors.push(e.message))
+window.addEventListener('unhandledrejection', e => errors.push(String(e.reason)))
+function channel() {
+  const listeners = new Set()
+  return {on(fn) { listeners.add(fn); return () => listeners.delete(fn) }, emit(value) { listeners.forEach(fn => fn(value)) }}
+}
+const backend = channel(), drawer = channel(), tabs = new Map(), chat = 'fixture'
+let selected = null, choices = false, opens = 0
+const state = () => ({open:selected !== null, tabId:selected})
+function show(id) {
+  if (id === 'sluushi') opens++
+  selected = id; q('#panel').hidden = !id
+  tabs.forEach(({root}, key) => root.hidden = key !== id)
+  drawer.emit(state()); tabs.get(id)?.active.emit()
+}
+const row = {id:'turn', chat_id:chat, index_in_chat:0, swipe_id:0, is_user:false, content:'<cyoa><choice>Enter the library</choice></cyoa>'}
+function snapshot() {
+  backend.emit({type:'state', chatId:chat, hasUser:true, state:null, permissions:{chats:true,generation:true,chat_mutation:true,ui_panels:true},
+    settings:{enabled:true, trackers:{scene:true}, scenePulseMode:'off', cyoa:{enabled:choices,major:true,count:3,style:'single',flavor:'generic'}}})
+}
+const ctx = {
+  frontendSessionId:'dist-fixture', getActiveChat:() => ({chatId:chat}), onBackendMessage:backend.on,
+  host:{capabilities:{'composer-v1':1}}, composer:{getState:() => ({mounted:true,chatId:chat,text:q('#composer').value})},
+  sendToBackend(m) {
+    if (m.type === 'get_state') queueMicrotask(snapshot)
+    if (m.type === 'sluushi' && m.action === 'open') queueMicrotask(() => backend.emit({type:'sluushi_view',chatId:chat,requestId:m.requestId,
+      view:{lines:[{role:'sluushi',text:'Test reply'}],connection:'Fixture',model:'Fixture',canAsk:true,canStory:true,commentary:false}}))
+  },
+  messages:{getRecent:() => [row], getLatestMessageId:() => row.id}, events:{on:subscribe},
+  dom:{addStyle(css) { const el = document.head.appendChild(document.createElement('style')); el.textContent = css; return () => el.remove() }},
+  ui:{mount(name) { if (name !== 'chat_bottom_dock') throw Error(name); return q('#dock') },
+    events:{getDrawerState:state,onDrawerChange:drawer.on,getKeyboardState:() => ({visible:false}),onKeyboardChange:subscribe},
+    registerInputBarAction:() => ({onClick:subscribe,destroy:noop}),
+    registerDrawerTab({id, title, iconUrl}) {
+      const root = q('#panel').appendChild(document.createElement('section')), active = channel()
+      root.hidden = true; tabs.set(id,{root,active})
+      const btn = q('#tabs').appendChild(document.createElement('button'))
+      btn.dataset.tab = id; btn.ariaLabel = title; btn.onclick = () => show(id)
+      if (iconUrl) btn.appendChild(new Image()).src = iconUrl
+      else btn.textContent = title
+      return {tabId:id,root,activate:() => show(id),onActivate:active.on,destroy() { root.remove(); btn.remove(); tabs.delete(id) }}
+    }},
+}
+window.fixture = {errors, opens:() => opens, close:() => show(null), state, enableChoices() { choices = true; snapshot() }}
+try {
+  let url = '/dist/frontend.js'
+  if (location.search !== '?http') {
+    const response = await fetch(url)
+    if (!response.ok) throw Error(`Frontend HTTP ${response.status}`)
+    url = URL.createObjectURL(await response.blob())
+  }
+  const {setup} = await import(url)
+  if (url.startsWith('blob:')) URL.revokeObjectURL(url)
+  let dispose = setup(ctx)
+  fixture.remount = () => { dispose(); dispose = setup(ctx) }
+  fixture.ready = true
+} catch (e) { errors.push(String(e)) }
+</script>

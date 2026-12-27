@@ -1,6 +1,7 @@
 import { render } from 'preact'
 import type { SpindleDrawerTabHandle, SpindleFrontendContext, SpindleInputBarActionHandle } from 'lumiverse-spindle-types'
-import icon from '../assets/sluushi-icon'
+import portrait, { tabIcon } from '../assets/sluushi-icon'
+import { dockDrag } from './dock-drag'
 import { SLUUSHI_LIMITS as L, type SluushiRequest, type SluushiResponse, type SluushiView } from '../companion'
 import { readLocal, writeLocal } from './primitives'
 import css from './sluushi.css' with {type:'text'}
@@ -12,11 +13,17 @@ const label = 'Open Sluushi'
 const storyContext = `Sends your question and up to 2 previous questions from this thread. Those questions are not evidence. Evidence is public text from up to ${L.tail} recent selected RP turns (${L.evidenceChars.toLocaleString('en-US')} characters total). No earlier model answers are sent.`
 const generalContext = 'Sends your question and up to 2 consecutive recent general question-and-answer pairs that used no RP text. No RP turns or earlier story answers are sent.'
 
+// The adjacent name (or the button's aria-label) names Sluushi to screen readers.
+// Keep a visible initial if a browser policy or an image error hides the picture.
+function Portrait() {
+  return <span class="lit-sluushi-portrait" aria-hidden="true"><span>S</span><img src={portrait} alt="" draggable={false} onError={e=>{e.currentTarget.hidden=true}}/></span>
+}
+
 export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefined):{destroy():void} {
   // Older hosts can provide only the journal tab. Do not render into its root.
   let tab:SpindleDrawerTabHandle
   try {
-    tab=ctx.ui.registerDrawerTab({id:'sluushi',title:'Sluushi',description:'Ask your out-of-character companion',iconUrl:icon,keywords:['companion','story','recap']})
+    tab=ctx.ui.registerDrawerTab({id:'sluushi',title:'Sluushi',description:'Ask your out-of-character companion',iconUrl:tabIcon,keywords:['companion','story','recap']})
     if(!tab?.root || !tab.onActivate || !tab.activate || !tab.destroy || tab.root.classList.contains('lit-tab-root')) return {destroy(){}}
   } catch { return {destroy(){}} }
   const removeStyle = ctx.dom.addStyle(css), ui = ctx.ui.events
@@ -86,6 +93,7 @@ export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefi
     paint()
   }
   function activate() { if(!disposed) tab.activate() }
+  const drag = dockDrag(root,{key:'sluushi-launcher-position',defaultOffset:54},()=>{returnFocus=true; activate()})
   function toggleHidden(value:boolean) { hidden=value; writeLocal(hideKey,value); paint() }
   function confirmClear(value:boolean) {
     confirming=value; paint()
@@ -98,14 +106,17 @@ export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefi
   function paint() {
     if(disposed) return
     const drawer=ui?.getDrawerState?.()
-    if(root) render(!hidden && canOpen() && !open && !drawer?.open && !ui?.getKeyboardState?.().visible ?
-      <button class="lit-sluushi-launcher" type="button" title={label} aria-label={label} onClick={()=>{returnFocus=true; activate()}}><img src={icon} alt=""/></button> : null,root)
+    if(root) {
+      render(!hidden && canOpen() && !open && !drawer?.open && !ui?.getKeyboardState?.().visible ?
+        <button {...drag.props} class="lit-sluushi-launcher" type="button" title={`${label} · Drag to move · Home to reset`} aria-label={label}><Portrait/></button> : null,root)
+      drag.layout()
+    }
     if(!open) { render(null,tab.root); return }
     const waiting=!!pending, asking=pending?.action==='ask', ready=askAvailable(), canStory=storyAvailable()
     const status=loggedOut?'Sign in to use Sluushi.':!session?'This host does not support session-specific replies. Update the host to use Sluushi.':!chat?'Open a chat to use Sluushi.':!canOpen()?'Chat or panel access is not available.':
       notice || (asking ? stopping?'Waiting for cancel confirmation…':'Waiting for Sluushi…':waiting?'Checking Sluushi…':view && !ready?'The tracker text model is not available.':'')
     render(<main class="lit-scope lit-sluushi" aria-label="Sluushi companion">
-      <header class="lit-sluushi-header"><img src={icon} alt="" width="48" height="48"/><div><h1>Sluushi</h1><p>Out-of-character companion</p></div></header>
+      <header class="lit-sluushi-header"><Portrait/><div><h1>Sluushi</h1><p>Out-of-character companion</p></div></header>
       <section class="lit-sluushi-card" aria-label="Model and cost"><dl>
         <div><dt>Connection</dt><dd>{view?.connection || 'Not confirmed'}</dd></div>
         <div><dt>Model</dt><dd>{view?.model || 'Not confirmed'}</dd></div>
@@ -115,7 +126,7 @@ export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefi
       {current() && !waiting && (!view || !ready) && <button type="button" class="lit-btn" onClick={()=>send({action:'open'})}>Check connection</button>}
       <section aria-label="Sluushi conversation" class="lit-sluushi-card"><h2>Conversation</h2>
         <div class="lit-sluushi-log" role="log" aria-label="Conversation history" tabIndex={0}>
-          {view?.lines.length ? view.lines.map((line,i)=><div class="lit-sluushi-line" key={i}><strong>{line.role==='you'?'You':line.role==='local'?'Local commentary':'Sluushi'}</strong><p>{line.text}</p>{line.receipt && <small>{line.receipt}</small>}</div>) : <p>{view?'No messages in this thread.':'No confirmed conversation.'}</p>}
+          {view?.lines.length ? view.lines.map((line,i)=><div class="lit-sluushi-line" key={i}><strong>{line.role==='sluushi' && <Portrait/>}{line.role==='you'?'You':line.role==='local'?'Local commentary':'Sluushi'}</strong><p>{line.text}</p>{line.receipt && <small>{line.receipt}</small>}</div>) : <p>{view?'No messages in this thread.':'No confirmed conversation.'}</p>}
         </div></section>
       <form class="lit-sluushi-card" onSubmit={e=>{e.preventDefault();ask()}} autoComplete="off">
         <label class="lit-sluushi-check"><input type="checkbox" checked={story && canStory} disabled={waiting || !canStory} onChange={e=>{story=e.currentTarget.checked;paint()}}/> Include story context</label>
@@ -135,7 +146,8 @@ export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefi
         <label class="lit-sluushi-check"><input type="checkbox" checked={view?.commentary===true} disabled={waiting || !view || (!view.commentary && !canStory)} onChange={e=>send({action:'commentary',enabled:e.currentTarget.checked})}/> Local commentary</label>
         <small>Off by default. When on, Sluushi can add a local note when you open this panel after 6 new turns, at most once every 10 minutes. Turn it off to pause. No model request.</small>
         <label class="lit-sluushi-check"><input type="checkbox" checked={hidden} onChange={e=>toggleHidden(e.currentTarget.checked)}/> Hide Sluushi button in chat</label>
-        <small>You can still open Sluushi from Extras or the drawer.</small>
+        <small>You can still open Sluushi from Extras or the drawer. Drag the chat button to move it, or focus it and press Home to reset it.</small>
+        <button type="button" class="lit-btn" onClick={drag.resetPosition}>Reset Sluushi button position</button>
         {confirming ? <div role="group" aria-label="Confirm clear conversation"><p>Clear only this chat’s Sluushi conversation? This does not change the RP chat.</p><div class="lit-sluushi-actions">
           <button type="button" class="lit-btn" data-keep-thread onClick={()=>confirmClear(false)}>Keep conversation</button><button type="button" class="lit-btn" onClick={()=>{if(confirming && view) send({action:'clear'})}}>Confirm clear</button>
         </div></div> : <button type="button" class="lit-btn" data-clear-thread disabled={waiting || !view?.lines.length} onClick={()=>confirmClear(true)}>Clear Sluushi conversation</button>}
@@ -151,7 +163,7 @@ export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefi
     }
     if(current()) send({action:'open'}); else paint()
   }
-  const syncChat=()=>visit(open)
+  const syncChat=()=>{drag.observe(); visit(open)}
   off.push(ctx.onBackendMessage(receive),ctx.events.on('CHAT_CHANGED',syncChat),ctx.events.on('CHAT_SWITCHED',syncChat),
     ctx.events.on('USER_LOGGED_OUT',()=>{loggedOut=true; reset(); paint()}),ctx.events.on('PERMISSION_CHANGED',onPermission),ctx.events.on('SPINDLE_PERMISSION_CHANGED',onPermission),
     tab.onActivate(()=>{
@@ -163,10 +175,10 @@ export function mountSluushi(ctx:SpindleFrontendContext, root:HTMLElement|undefi
   if(ui?.onKeyboardChange) off.push(ui.onKeyboardChange(paint))
   if(ui?.onDrawerChange) off.push(ui.onDrawerChange(s=>{
     visit(s.open && s.tabId===tab.tabId)
-    if(!s.open && returnFocus) { returnFocus=false; root?.querySelector('button')?.focus({preventScroll:true}) }
+    if(!s.open && returnFocus) { returnFocus=false; drag.focus() }
     else if(s.open && s.tabId!==tab.tabId) returnFocus=false
   }))
-  try { extras=ctx.ui.registerInputBarAction({id:'open-sluushi',label,iconUrl:icon}); off.push(extras.onClick(activate)) } catch { /* The independent drawer tab still works. */ }
+  try { extras=ctx.ui.registerInputBarAction({id:'open-sluushi',label,iconUrl:portrait}); off.push(extras.onClick(activate)) } catch { /* The independent drawer tab still works. */ }
   const drawer=ui?.getDrawerState?.(); visit(!!drawer?.open && drawer.tabId===tab.tabId)
-  return {destroy(){if(disposed) return; disposed=true; reset(); off.forEach(fn=>fn()); extras?.destroy(); if(root) render(null,root); render(null,tab.root); tab.destroy(); removeStyle()}}
+  return {destroy(){if(disposed) return; disposed=true; reset(); off.forEach(fn=>fn()); extras?.destroy(); drag.destroy(); if(root) render(null,root); render(null,tab.root); tab.destroy(); removeStyle()}}
 }

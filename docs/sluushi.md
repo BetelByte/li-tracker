@@ -2,6 +2,8 @@
 
 Tap the square slush-fox icon above the chat input, or choose **Open Sluushi** from Extras. This opens a separate out-of-character conversation. You can hide the square without removing the Extras action. Nothing from this conversation becomes an RP message, a tracker field, a macro, or input to the writer.
 
+Drag the square to move it without opening the panel. Its position is saved on this browser, separately from the journal compass. To restore its starting position, focus the square and press **Home**, or choose **Reset Sluushi button position** in Companion settings. The lavender fox in the tab bar opens the same panel.
+
 Ask an ordinary question without story context. To discuss the current scene, include story context and ask a question such as **Catch me up** or **Who knows what?** Sluushi is asked to cite `[turn N]`, distinguish witnessed events from guesses, and say when the available turns do not establish an answer. Turn numbers are the saved chat positions, starting at 1. An answer is generated text, not a new story fact.
 
 **What leaves the host:** Each manual question makes at most 1 text generation request. The panel shows the tracker connection and model. Sluushi uses the configured text connection (otherwise the host default, or first available) and model override (otherwise that connection’s model). If that route changes, reopen the panel before sending. The request includes Sluushi’s short persona and evidence instructions, your question, and:
